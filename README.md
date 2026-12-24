@@ -2,6 +2,8 @@
 
 **《杀戮尖塔 2》地图重构 Mod**
 
+[在 Steam 创意工坊订阅尖塔漫游](https://steamcommunity.com/sharedfiles/filedetails/?id=3862252956)
+
 **四向探索，步步取舍。**
 
 每幕从地图中央出发。先拿宝箱，还是趁状态好挑战精英？沿途新发现的一处篝火，也许就能让你改走另一条路。
@@ -30,6 +32,12 @@
 ## 安装与升级
 
 适用于《杀戮尖塔 2》v0.115.0 单人及多人标准模式，无需额外前置。[查看更新记录](CHANGELOG.md)
+
+### 创意工坊订阅
+
+打开[尖塔漫游创意工坊页面](https://steamcommunity.com/sharedfiles/filedetails/?id=3862252956)，点击「订阅」。等待 Steam 下载完成后，在游戏模组列表中启用「尖塔漫游」。如已手动安装，请先结束对局并退出游戏，将手动安装的 `SpireRoamer` 文件夹移出 `mods` 目录，避免重复加载。
+
+### 手动安装
 
 1. 退出游戏，将[发布包 `SpireRoamer.zip`](https://github.com/Mulibaixi/SpireRoamer/releases/latest/download/SpireRoamer.zip) 解压到游戏目录的 `mods` 下。
 2. 确认 `mods/SpireRoamer` 下直接包含 `SpireRoamer.dll` 和 `SpireRoamer.json`。

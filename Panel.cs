@@ -1,0 +1,889 @@
+using MegaCrit.Sts2.addons.mega_text;
+using Godot;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.Nodes;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+
+namespace SpireRoamer;
+
+[HarmonyPatch]
+public static class Panel
+{
+    const string Id = "SpireRoamerGrid";
+    static readonly string[] Names = ["普通战斗", "精英战斗", "宝箱", "商店", "休息点", "传送阵", "空房", "事件", "起点"];
+    static readonly Color GateA = new("005454"), GateB = new("802d13");
+
+    static bool regularGrid;
+    static readonly Vector2[] PaperPoints = Layout();
+
+    static Vector2[] Layout()
+    {
+        // Neighbouring marks share a local drift, with a smaller offset for each ink stamp.
+        var pen = new Random(817);
+        Vector2 Offset() => Vector2.FromAngle(pen.NextSingle() * Mathf.Tau);
+        var drift = Enumerable.Range(0, 121).Select(_ => Offset()).ToArray();
+        var points = new Vector2[121];
+        for (int i = 0; i < points.Length; i++)
+        {
+            int x = i % 11, y = i / 11;
+            var local = drift[i] * 2;
+            foreach (int j in Board.Near(i)) local += drift[j];
+            var delta = (local * .06f + Offset() * .075f).LimitLength(.23f);
+            // Leave breathing room along the curled edges and keep the start centred.
+            if (x == 0 || x == 10) delta.X *= y == 0 || y == 10 ? 0 : .45f;
+            if (y == 0 || y == 10) delta.Y *= .6f;
+            if (i == Board.Center) delta = Vector2.Zero;
+            points[i] = new Vector2(x + .5f, y + .5f) + delta;
+        }
+        static bool Fixed(int i) => i is Board.Center or 0 or 10 or 110 or 120;
+        // Keep gold travel rings clear of the current marker wherever the player stops.
+        for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < points.Length; i++)
+        foreach (int j in Board.Near(i))
+        {
+            if (i >= j) continue;
+            Vector2 d = points[j] - points[i];
+            float gap = .91f - d.Length();
+            if (gap <= 0) continue;
+            Vector2 push = d.Normalized() * gap;
+            if (!Fixed(i)) points[i] -= push * (Fixed(j) ? 1 : .5f);
+            if (!Fixed(j)) points[j] += push * (Fixed(i) ? 1 : .5f);
+        }
+        return points;
+    }
+
+    public const int GoldGate = -4;
+    public const int Boss = -1;
+    public const int SecondBoss = -3;
+    public const int Camp = -2;
+    static WingedBoots? Boots(RunState s) => s.Players.SelectMany(p => p.Relics).OfType<WingedBoots>().FirstOrDefault(x => !x.IsUsedUp && !x.IsMelted);
+    static bool HasBeads(RunState s) => s.Players.Any(p => p.Relics.Any(r => r is JuzuBracelet { IsMelted: false }));
+    static bool Known(RealmMap map, bool beads, int i) => map.Board.Visible(i) ||
+        beads && map.Board.Scouted(i) || map.Cell(i).Quests.Any(q => q is FurCoat { IsMelted: false });
+    public record View(int Position, int Steps, int[] Path, Dictionary<int, Kind> Visible,
+        Dictionary<int, int> Gates, Dictionary<int, int> Choices);
+
+    // External controllers use the same fog and costs as the player.
+    public static View? Read()
+    {
+        if (Mod.State is not { Map: RealmMap map } s) return null;
+        var b = map.Board;
+        var choices = b.Choices();
+        if (s.VisitedMapCoords.Count == 0) choices = new() { [Board.Center] = 0 };
+        else if (s.CurrentMapCoord == map.BossMapPoint.coord)
+            choices = map.SecondBossMapPoint == null ? [] : new() { [SecondBoss] = 0 };
+        else if (s.CurrentMapCoord == map.SecondBossMapPoint?.coord) choices.Clear();
+        else if (s.CurrentMapCoord == map.Camp.coord) choices = new() { [Boss] = 0 };
+        else
+        {
+            if (b.GoldExit >= 0 && s.Players.All(p => p.Gold >= Board.Fare)) choices[GoldGate] = 0;
+            if (choices.Count == 0) choices[Camp] = 0;
+            if (Boots(s) != null) foreach (int i in b.Flights()) choices[i] = 1;
+        }
+        if (NMapScreen.Instance is not { IsOpen: true, IsTravelEnabled: true } ||
+           map.Pending || s.Players.Count > 1 && RunManager.Instance.MapSelectionSynchronizer.GetVote(LocalContext.GetMe(s)!).HasValue)
+            choices.Clear();
+        bool beads = HasBeads(s);
+        return new(b.Position, b.Left, [.. b.Path],
+            Enumerable.Range(0, 121).Where(i => Known(map, beads, i)).ToDictionary(i => i, i => b.Rooms[i]),
+            new(b.Links), choices);
+    }
+
+    public static bool Select(int i)
+    {
+        if (Read()?.Choices.ContainsKey(i) != true || Mod.State is not { Map: RealmMap map } s) return false;
+        var b = map.Board;
+        var screen = NMapScreen.Instance!;
+        var player = LocalContext.GetMe(s)!;
+        var sync = RunManager.Instance.MapSelectionSynchronizer;
+        GD.Print($"[SpireRoamer] act={s.CurrentActIndex + 1} from={b.Position} to={i} stepsBefore={b.Left} hp={player.Creature.CurrentHp} gold={player.Gold}");
+        if (s.Players.Count == 1 && i == GoldGate)
+        {
+            Pay(map, s);
+            Draw(screen);
+            return true;
+        }
+        if (s.Players.Count == 1 && i >= 0 && b.Rooms[i] is Kind.Empty or Kind.Gate)
+        {
+            Move(s, map, i);
+            Draw(screen);
+            return true;
+        }
+        var point = i switch
+        {
+            // The occupied gate cannot be revisited, so its coordinate represents a gold vote.
+            GoldGate => map.Cell(b.Position),
+            SecondBoss => map.SecondBossMapPoint!,
+            Boss => map.BossMapPoint,
+            Camp => map.Camp,
+            Board.Center => map.StartingMapPoint,
+            _ => map.Cell(i)
+        };
+        map.GateEvent = false;
+        map.Pending = s.Players.Count == 1;
+        sync.OnLocalPlayerVotedFor(point.coord);
+        return true;
+    }
+
+    // Transit is a team decision, but must not enter a room or increment the floor.
+    [HarmonyPrefix, HarmonyPatch(typeof(MoveToMapCoordAction), "ExecuteAction")]
+    static bool Transit(MapCoord ____destination, ref Task __result)
+    {
+        if (Mod.State is not { Map: RealmMap m } s || s.Players.Count < 2) return true;
+        var c = ____destination;
+        if (c.row is < 1 or > 11 || c.col is < 0 or > 10) return true;
+        int i = (c.row - 1) * 11 + c.col;
+        if (m.Board.Rooms[i] is not (Kind.Empty or Kind.Gate)) return true;
+        var sync = RunManager.Instance.MapSelectionSynchronizer;
+        sync.BeforeBeginningMoveToNewMapCoord();
+        if (i == m.Board.Position && m.Board.GoldExit >= 0)
+        {
+            if (s.Players.All(p => p.Gold >= Board.Fare)) Pay(m, s);
+        }
+        else if (m.Board.Choices().ContainsKey(i) || Boots(s) != null && m.Board.Flights().Contains(i))
+            Move(s, m, i);
+        sync.OnLocationChanged(s.MapLocation);
+        if (NMapScreen.Instance is { IsOpen: true } screen) Draw(screen);
+        __result = Task.CompletedTask;
+        return false;
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NMapScreen), "OnPlayerVoteChangedInternal")]
+    static void RefreshVotes(NMapScreen __instance)
+    {
+        if (__instance.IsOpen && Mod.State is { Map: RealmMap, Players.Count: > 1 }) Draw(__instance);
+    }
+
+    static void Pay(RealmMap m, RunState s)
+    {
+        int exit = m.Board.GoldExit;
+        m.Cell(m.Board.Position).AddChildPoint(m.Cell(exit));
+        m.Board.Move(exit, pay: true);
+        foreach (var player in s.Players)
+            _ = MegaCrit.Sts2.Core.Commands.PlayerCmd.LoseGold(Board.Fare, player, MegaCrit.Sts2.Core.Entities.Gold.GoldLossType.Spent);
+        m.GateEvent = false;
+        m.Flying = false;
+        m.Plan.Advance(exit, true);
+    }
+
+    static void Move(RunState s, RealmMap m, int i)
+    {
+        bool fly = !m.Board.Choices().ContainsKey(i);
+        m.Board.Move(i, fly);
+        if (fly) Boots(s)!.TimesUsed++;
+        m.GateEvent = false;
+        m.Flying = false;
+        m.Plan.Advance(i);
+    }
+
+    // Commit transit cells only when the game has accepted the next real room vote.
+    [HarmonyPrefix, HarmonyPatch(typeof(RunManager), nameof(RunManager.EnterMapCoord))]
+    static bool Commit(MapCoord coord)
+    {
+        if (Mod.State is not { Map: RealmMap map } s) return true;
+        map.Pending = false;
+        if (s.VisitedMapCoords.Count == 0) return coord == map.StartingMapPoint.coord;
+        var b = map.Board;
+        if (coord == map.SecondBossMapPoint?.coord) return s.CurrentMapCoord == map.BossMapPoint.coord;
+        if (s.CurrentMapCoord?.row >= 12 || coord.row == 0) return false;
+        if (coord == map.BossMapPoint.coord) return s.CurrentMapCoord == map.Camp.coord;
+        if (s.CurrentMapCoord == map.Camp.coord) return false;
+        if (coord == map.Camp.coord)
+        {
+            if (b.Choices().Count > 0) return false;
+            GD.Print($"[SpireRoamer] seed={s.Rng.StringSeed} act={s.CurrentActIndex + 1} path={string.Join(',', b.Path)} stepsLeft={b.Left}");
+        }
+        else
+        {
+            int i = (coord.row - 1) * 11 + coord.col;
+            if (!b.Choices().ContainsKey(i) && (Boots(s) == null || !b.Flights().Contains(i))) return false;
+            if (b.Rooms[i] is Kind.Empty or Kind.Gate) return false;
+            Move(s, map, i);
+        }
+        foreach (int i in b.Path.Skip(s.VisitedMapCoords.Count - 1))
+            if (map.Cell(i).coord != coord) s.AddVisitedMapCoord(map.Cell(i).coord);
+        return true;
+    }
+
+    [HarmonyPrefix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen._Input))]
+    static bool PlanInput(NMapScreen __instance, InputEvent inputEvent)
+    {
+        if (!__instance.IsOpen || MegaCrit.Sts2.Core.Nodes.Screens.Capstones.NCapstoneContainer.Instance?.InUse == true || Mod.State is not { Map: RealmMap m } s || m.Pending || m.GateEvent ||
+            s.CurrentMapCoord == m.Camp.coord || s.CurrentMapCoord?.row >= 12 ||
+            inputEvent is not InputEventMouse mouse ||
+            !(mouse is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true } ||
+              mouse is InputEventMouseMotion && mouse.ButtonMask.HasFlag(MouseButtonMask.Right))) return true;
+        var bg = __instance.GetNodeOrNull<Control>(Id);
+        if (bg == null) return true;
+        var pos = bg.GetGlobalTransformWithCanvas().AffineInverse() * mouse.Position;
+        int cell = -1;
+        float nearest = bg.GetChild<Button>(0).Size.X * .73f;
+        for (int i = 0; i < 121; i++)
+        {
+            float distance = bg.GetChild<Button>(i).GetRect().GetCenter().DistanceTo(pos);
+            if (distance >= nearest) continue;
+            nearest = distance;
+            cell = i;
+        }
+        if (cell >= 0 && m.Plan.Drag(cell, m.Flying ? Boots(s)?.DisplayAmount ?? 0 : 0, mouse.ShiftPressed, s.Players.Min(p => p.Gold)))
+            Draw(__instance);
+        __instance.GetViewport().SetInputAsHandled();
+        return false;
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.Open))]
+    [HarmonyPriority(Priority.Last)]
+    static void Show(NMapScreen __instance)
+    {
+        if (Mod.State?.Map is RealmMap)
+        {
+            var ui = NRun.Instance!.GlobalUi;
+            ui.TopBar.AnimShow();
+            ui.RelicInventory.ShowImmediately();
+        }
+        Draw(__instance);
+        if (__instance.GetNodeOrNull<Control>(Id) is { } grid)
+        {
+            grid.Modulate = new Color(1, 1, 1, 0);
+            grid.CreateTween().TweenProperty(grid, "modulate:a", 1f, .25).SetDelay(.1);
+        }
+    }
+
+    [HarmonyPrefix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen._GuiInput))]
+    static bool Scroll() => Mod.State?.Map is not RealmMap;
+
+    [HarmonyPrefix, HarmonyPatch(typeof(NMapScreen), "OnDrawingToolsHotkeyPressed")]
+    static bool NativeMapInput() => Mod.State?.Map is not RealmMap;
+
+    [HarmonyPrefix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.Close))]
+    static void Fade(NMapScreen __instance, bool animateOut)
+    {
+        if (animateOut && __instance.IsOpen && __instance.GetNodeOrNull<Control>(Id) is { } grid)
+        {
+            var tween = grid.CreateTween().SetParallel();
+            tween.TweenProperty(grid, "modulate:a", 0f, .15);
+            tween.TweenProperty(grid, "position:y", grid.Position.Y + 200, .25)
+                .SetEase(Tween.EaseType.Out).SetTrans(Tween.TransitionType.Cubic);
+        }
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.SetTravelEnabled))]
+    static void Refresh(NMapScreen __instance) { if (__instance.IsOpen) Draw(__instance); }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.SetMap))]
+    static void NativeMap(NMapScreen __instance, ActMap map)
+    {
+        if (map is RealmMap || __instance.GetNodeOrNull<Control>(Id) is not { } old) return;
+        __instance.RemoveChild(old);
+        old.QueueFree();
+        var paper = __instance.GetNode<Control>("TheMap");
+        paper.Show();
+        __instance.GetNode<Control>("%DrawingTools").Show();
+        __instance.GetNode<NMapShareButton>("%ShareButton").Initialize(__instance, paper, __instance.GetNode<Control>("%MapBg"));
+        var legend = __instance.GetNode<Control>("MapLegend");
+        var row = legend.GetNode<Control>("GateLegend");
+        legend.RemoveChild(row);
+        row.QueueFree();
+        legend.Size -= new Vector2(0, 54);
+    }
+
+    static void Draw(NMapScreen screen)
+    {
+        var old = screen.GetNodeOrNull<Control>(Id);
+        if (old != null) { screen.RemoveChild(old); old.QueueFree(); }
+        if (Mod.State is not { Map: RealmMap map } s)
+        {
+            GoldenRoute.Refresh(screen);
+            return;
+        }
+        var b = map.Board;
+        bool beads = HasBeads(s);
+        bool Revealed(int i) => Known(map, beads, i);
+        // Retain the game's animated paper, backstop, legend and back ribbon.
+        foreach (string path in new[] { "TheMap", "%DrawingTools" })
+            screen.GetNode<CanvasItem>(path).Hide();
+        var bg = new Control { Name = Id, MouseFilter = Control.MouseFilterEnum.Ignore };
+        screen.AddChild(bg);
+        // Keep the grid in the native map layer, below the deck and pause screens.
+        var ui = NRun.Instance!.GlobalUi;
+        float top = Math.Max(88, ui.RelicInventory.GetBottomOfInventory().Y) + 8;
+        bg.Position = new(0, top);
+        bg.Size = screen.GetViewportRect().Size - bg.Position;
+        float unit = Math.Min((bg.Size.Y - 214) / 11, bg.Size.X / 30);
+        float left = (bg.Size.X - unit * 11) / 2;
+        float margin = (bg.Size.Y - 96 - unit * 11) / 2;
+        var legend = screen.GetNode<Control>("MapLegend");
+        if (!legend.HasNode("GateLegend"))
+        {
+            legend.Size += new Vector2(0, 54);
+            var row = new Control { Name = "GateLegend", Position = new(46, 389), Size = new(260, 50),
+                MouseFilter = Control.MouseFilterEnum.Stop, TooltipText =  $"点击对端选择消耗 2 步或每人支付 {Board.Fare} 金币。按住 Shift 右键规划金币传送。" };
+            legend.AddChild(row);
+            var template = legend.GetNode<MegaLabel>("LegendItems/EliteLegendItem/MegaLabel");
+            var title = (MegaLabel)template.Duplicate();
+            row.AddChild(title);
+            title.Position = template.Position;
+            title.SetTextAutoSize("传送阵");
+            var symbol = new Label { Text = "A", Position = new(20, -7), Size = new(64, 64),
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+                MouseFilter = Control.MouseFilterEnum.Ignore };
+            symbol.AddThemeFontSizeOverride("font_size", 16);
+            symbol.PivotOffset = symbol.Size / 2;
+            symbol.Scale = Vector2.One * 1.38f;
+            symbol.AddThemeColorOverride("font_color", GateA);
+            symbol.Draw += () => DrawGate(symbol, GateA);
+            row.AddChild(symbol);
+        }
+        float side = unit * 14.9f;
+        var origin = new Vector2((bg.Size.X - side) / 2 + unit * .16f, margin - unit * 2.12f);
+        var upper = screen.GetNode<TextureRect>("%MapBg/MapTop").Texture;
+        var lower = screen.GetNode<TextureRect>("%MapBg/MapBot").Texture;
+        bg.Draw += () =>
+        {
+            foreach (var tex in new[] { upper, lower })
+            {
+                float h = tex.GetWidth() / 2f;
+                float y = tex == upper ? 0 : tex.GetHeight() - h;
+                var dest = new Rect2(origin + Vector2.Down * (tex == upper ? 0 : side / 2), new Vector2(side, side / 2));
+                bg.DrawTextureRectRegion(tex, dest, new Rect2(0, y, tex.GetWidth(), h));
+            }
+        };
+        Button Add(string text, Vector2 position, Vector2 size, string color, Action? click = null, bool tile = false, bool border = true)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                Position = position,
+                Size = size,
+                Disabled = click == null,
+                FocusMode = Control.FocusModeEnum.None,
+                ClipText = true
+            };
+            btn.AddThemeFontSizeOverride("font_size", Math.Min(24, (int)(unit * .34)));
+            btn.AddThemeColorOverride("font_disabled_color", new Color(tile ? "49311f" : "e2eced"));
+            StyleBoxFlat Style(string fill)
+            {
+                var style = new StyleBoxFlat { BgColor = new Color(fill), BorderColor = new Color("ffda84") };
+                style.SetCornerRadiusAll(tile ? (int)(unit * .5f) : 6);
+                if (tile) style.BorderColor = new Color("ffdf80");
+                if (click != null && border) style.SetBorderWidthAll(2);
+                return style;
+            }
+            if (click == null) btn.AddThemeStyleboxOverride("disabled", Style(color));
+            else
+            {
+                btn.AddThemeStyleboxOverride("normal", Style(color));
+                btn.AddThemeStyleboxOverride("pressed", Style(tile ? "81432177" : "675333"));
+                btn.AddThemeStyleboxOverride("hover", Style(tile ? "ffdd85aa" : "927337"));
+            }
+            if (click != null) btn.Pressed += click;
+            bg.AddChild(btn);
+            return btn;
+        }
+        var choices = Read()!.Choices;
+        bool gateAvailable = b.GoldExit >= 0 && (choices.ContainsKey(b.GoldExit) || choices.ContainsKey(GoldGate));
+        void GateDialog(bool open)
+        {
+            map.GateEvent = open;
+            Draw(screen);
+        }
+        bool start = s.VisitedMapCoords.Count == 0;
+        bool atEnd = s.VisitedMapCoords.Contains(map.Camp.coord);
+        var moves = b.Choices();
+        bool rescue = map.Plan.AtRescue;
+        var icons = new Dictionary<MapPointType, Texture2D>();
+        Texture2D? questTexture = null;
+        Vector2 Center(int i) => new Vector2(left, margin) +
+            (regularGrid ? new Vector2(i % 11 + .5f, i / 11 + .5f) : PaperPoints[i]) * unit;
+        void Trail(int from, int to, Color ink, float thickness)
+        {
+            // Use the same strokes in either direction when tracing a route.
+            if (from > to) (from, to) = (to, from);
+            var a = Center(from);
+            var d = Center(to) - a;
+            if (regularGrid)
+            {
+                bg.DrawDashedLine(a + d * .245f, a + d * .755f, ink, unit * thickness, unit * .073f);
+                return;
+            }
+            float length = d.Length() / unit;
+            var normal = d.Normalized().Orthogonal() * unit;
+            var pen = new Random(1171 * from + to);
+            float bend = (pen.NextSingle() - .5f) * .15f;
+            Vector2 Point(float t) => a + d * t + normal * (4 * t * (1 - t) * bend);
+            float Gap(int i) => Revealed(i) && b.Rooms[i] != Kind.Empty ? .245f : .155f;
+            float start = Gap(from) / length, end = 1 - Gap(to) / length;
+            int count = Math.Max(2, Mathf.RoundToInt((end - start) * length / .16f));
+            float step = (end - start) / count;
+            for (int n = 0; n < count; n++)
+            {
+                float t = start + step * (n + pen.NextSingle() * .18f);
+                float size = step * (.36f + pen.NextSingle() * .22f);
+                bg.DrawLine(Point(t), Point(t + size), ink, unit * thickness * (.82f + pen.NextSingle() * .36f), true);
+            }
+        }
+        bg.Draw += () =>
+        {
+            // Short ink strokes leave the paper visible between adjacent rooms.
+            for (int i = 0; i < 121; i++)
+            {
+                var c = Center(i);
+                var faint = new Color("56371d58");
+                if (i % 11 < 10) Trail(i, i + 1, faint, .023f);
+                if (i < 110) Trail(i, i + 11, faint, .023f);
+                if (!Revealed(i))
+                    bg.DrawArc(c, unit * (regularGrid ? .074f : .074f + .012f * Mathf.Sin(i * 13f)), i, i + (regularGrid ? Mathf.Tau : 5.65f), 24, new Color("5e402775"), unit * .029f, true);
+                else if (i != b.Position && !b.Path.Contains(i) && b.Rooms[i] == Kind.Empty)
+                    bg.DrawCircle(c, unit * .048f, new Color("50331c88"));
+            }
+            void Trace(int from, IEnumerable<int> cells, Color ink)
+            {
+                foreach (int to in cells)
+                {
+                    if (Board.Near(from).Contains(to)) Trail(from, to, ink, .045f);
+                    from = to;
+                }
+            }
+            Trace(Board.Center, b.Path, new Color("583522"));
+            Trace(b.Position, map.Plan.Cells, new Color("005950"));
+        };
+        for (int i = 0; i < 121; i++)
+        {
+            int cell = i;
+            var kind = b.Rooms[i];
+            bool visited = b.Path.Contains(i) || i == Board.Center;
+            bool shown = Revealed(i) && !visited;
+            bool flight = choices.ContainsKey(i) && !moves.ContainsKey(i) && !start;
+            bool active = start ? i == Board.Center && choices.ContainsKey(i) : (choices.ContainsKey(i) && (!flight || map.Flying) || gateAvailable && i == b.GoldExit);
+            string color = active ? "ffdb7330" : "00000000";
+            string label = "";
+            if (visited) { label = i == Board.Center ? "" : (b.Path.IndexOf(i) + 1).ToString(); color = "58352224"; }
+            if (!atEnd && i == b.Position) { label = ""; color = "ffdb7333"; }
+            if (rescue && i == Board.Center && i != b.Position) color = "00897665";
+            if (active && flight) color = "5d408a88";
+            int step = map.Plan.Cells.IndexOf(i);
+            if (step >= 0) color = "00897665";
+            var btn = Add(label, Center(i) - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
+            if (!active && !shown && i != b.Position) btn.MouseFilter = Control.MouseFilterEnum.Ignore;
+            if (i == Board.Center && (start || i != b.Position))
+            {
+                btn.MouseFilter = Control.MouseFilterEnum.Stop;
+                btn.TooltipText = start ? "进入起始房" : rescue ? "起点 · 可从未访问的邻格继续" : "起点";
+                btn.Draw += () => DrawCompass(btn, start || rescue);
+            }
+            else if (!atEnd && i == b.Position)
+            {
+                btn.TooltipText = "当前位置";
+                btn.Draw += () =>
+                {
+                    var c = btn.Size / 2;
+                    float r = c.X * .78f;
+                    btn.DrawCircle(c, r, new Color("ffe69a88"));
+                    btn.DrawArc(c, r, -.4f, 6.6f, 48, new Color("79271a"), 3, true);
+                    btn.DrawArc(c + new Vector2(2, -2), r * .94f, 2, 6, 36, new Color("79271a"), 2, true);
+                    var diamond = new[] { Vector2.Up, Vector2.Right * .64f, Vector2.Down, Vector2.Left * .64f };
+                    btn.DrawColoredPolygon(diamond.Select(v => c + v * r * .73f).ToArray(), new Color("562319"));
+                    btn.DrawCircle(c, r * .21f, new Color("ffdc86"));
+                };
+                btn.PivotOffset = btn.Size / 2;
+                var pulse = btn.CreateTween().SetLoops().SetTrans(Tween.TransitionType.Sine);
+                pulse.TweenProperty(btn, "scale", Vector2.One * 1.06f, .85);
+                pulse.TweenProperty(btn, "scale", Vector2.One, .85);
+            }
+            if (active)
+            {
+                Tween? hover = null;
+                void Zoom(float scale)
+                {
+                    hover?.Kill();
+                    hover = btn.CreateTween().SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
+                    hover.TweenProperty(btn, "scale", Vector2.One * scale, .16);
+                }
+                btn.PivotOffset = btn.Size / 2;
+                btn.MouseEntered += () => Zoom(1.1f);
+                btn.MouseExited += () => Zoom(1);
+            }
+            if (shown)
+            {
+                btn.TooltipText = Names[(int)kind];
+                if (kind == Kind.Gate)
+                {
+                    bool a = b.Links.Keys.Take(2).Contains(i);
+                    btn.Text = a ? "A" : "B";
+                    btn.AddThemeFontSizeOverride("font_size", (int)(unit * .22f));
+                    var ink = a ? GateA : GateB;
+                    btn.AddThemeColorOverride("font_disabled_color", ink);
+                    btn.Draw += () => DrawGate(btn, ink);
+                    var key = legend.GetNode<Control>("GateLegend");
+                    btn.PivotOffset = btn.Size / 2;
+                    void Enlarge() => btn.CreateTween().TweenProperty(btn, "scale", Vector2.One * 1.4f, .16);
+                    void Restore() => btn.CreateTween().TweenProperty(btn, "scale", Vector2.One, .16);
+                    void Bind()
+                    {
+                        key.MouseEntered += Enlarge;
+                        key.MouseExited += Restore;
+                    }
+                    Bind();
+                    btn.TreeEntered += Bind;
+                    btn.TreeExiting += () =>
+                    {
+                        key.MouseEntered -= Enlarge;
+                        key.MouseExited -= Restore;
+                    };
+                }
+                else if (kind != Kind.Empty)
+                {
+                    var type = map.Cell(i).PointType;
+                    if (!icons.TryGetValue(type, out var texture))
+                    {
+                        string path = NNormalMapPoint.IconPath(NNormalMapPoint.IconName(type));
+                        icons[type] = texture = ResourceLoader.Load<Texture2D>(path);
+                    }
+                    // Ignore the atlas region's native minimum before assigning the texture.
+                    var icon = new TextureRect
+                    {
+                        Name = "RoomIcon",
+                        ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                        StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                        Texture = texture,
+                        MouseFilter = Control.MouseFilterEnum.Ignore
+                    };
+                    if (!b.Visible(i) && beads && b.Scouted(i))
+                    {
+                        icon.SelfModulate = new Color(1, 1, 1, .62f);
+                        btn.TooltipText += "（佛珠侦察）";
+                    }
+                    if (map.Cell(i).Quests.OfType<FurCoat>().FirstOrDefault(c => !c.IsMelted) is { } coat)
+                    {
+                        btn.TooltipText += " · " + coat.Title.GetFormattedText();
+                        questTexture ??= screen.GetNode<Control>("TheMap/Points").GetChildren()
+                            .OfType<NNormalMapPoint>().First(n => !n.IsQueuedForDeletion()).GetNode<TextureRect>("%QuestIcon").Texture;
+                        var mark = new TextureRect
+                        {
+                            Name = "QuestIcon",
+                            Texture = questTexture,
+                            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                            MouseFilter = Control.MouseFilterEnum.Ignore
+                        };
+                        icon.AddChild(mark);
+                        // Native QuestIcon is 48×48 at (+52, -4) relative to the 96×96 room icon.
+                        mark.SetAnchorAndOffset(Side.Right, 100f / 96, 0);
+                        mark.SetAnchorAndOffset(Side.Bottom, 44f / 96, 0);
+                        mark.SetAnchorAndOffset(Side.Left, 52f / 96, 0);
+                        mark.SetAnchorAndOffset(Side.Top, -4f / 96, 0);
+                    }
+                    btn.AddChild(icon);
+                    icon.PivotOffset = btn.Size * .34f;
+                    Tween? highlight = null;
+                    void Highlight(MapPointType selected)
+                    {
+                        highlight?.Kill();
+                        highlight = icon.CreateTween().SetEase(Tween.EaseType.Out).SetTrans(Tween.TransitionType.Back);
+                        highlight.TweenProperty(icon, "scale", Vector2.One * (selected == type ? 1.4f : 1), .18);
+                    }
+                    screen.PointTypeHighlighted += Highlight;
+                    icon.TreeEntered += () => screen.PointTypeHighlighted += Highlight;
+                    icon.TreeExiting += () => screen.PointTypeHighlighted -= Highlight;
+                    icon.SetAnchorAndOffset(Side.Right, .84f, 0);
+                    icon.SetAnchorAndOffset(Side.Bottom, .84f, 0);
+                    icon.SetAnchorAndOffset(Side.Left, .16f, 0);
+                    icon.SetAnchorAndOffset(Side.Top, .16f, 0);
+                }
+            }
+            if (step >= 0) Badge(btn, (step + 1).ToString(), false);
+            if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
+            else if (active && i == b.GoldExit) Badge(btn, "传", true);
+            else if (active && choices[i] == 2) Badge(btn, "-2", true);
+            else if (shown && b.Hidden.Contains(i)) Badge(btn, "*", true);
+        }
+        // The final rooms sit on a separate slip tucked under the square sheet.
+        var exits = new Dictionary<int, Button>();
+        float radius = unit * .78f;
+        var firstBoss = new Vector2(bg.Size.X / 2 + unit * 6.42f + radius * 1.6f, margin + radius * 1.8f);
+        bool twice = map.SecondBossMapPoint != null;
+        var camp = firstBoss + Vector2.Down * radius * 3.1f;
+        if (twice) camp.Y += radius * 2.9f;
+        var slip = new Control
+        {
+            Position = firstBoss - new Vector2(2.9f, 1.7f) * radius,
+            Size = new Vector2(4.7f, twice ? 9.25f : 6.35f) * radius,
+            MouseFilter = Control.MouseFilterEnum.Ignore, ShowBehindParent = true
+        };
+        bg.AddChild(slip);
+        slip.Draw += () =>
+        {
+            foreach (var tex in new[] { upper, lower })
+            {
+                float h = tex.GetWidth() * .5f;
+                slip.DrawTextureRectRegion(tex, new Rect2(0, tex == upper ? 0 : slip.Size.Y / 2,
+                    slip.Size.X, slip.Size.Y / 2), new Rect2(0, tex == upper ? 0 : tex.GetHeight() - h, tex.GetWidth(), h));
+            }
+        };
+        void FinalRoom(int id, MapPoint point, Vector2 pos, string title, Control art, float scale)
+        {
+            bool enabled = choices.ContainsKey(id);
+            bool done = s.VisitedMapCoords.Contains(point.coord);
+            var node = Add("", pos - Vector2.One * radius, Vector2.One * radius * 2, "00000000",
+                enabled ? () => Select(id) : null, true);
+            exits[id] = node;
+            node.Name = id == Camp ? "FinalCamp" : id == Boss ? "Boss" : "SecondBoss";
+            node.TooltipText = title + (done ? " · 已访问" : enabled ? " · 点击进入" : "");
+            node.PivotOffset = node.Size / 2;
+            foreach (string style in new[] { "normal", "hover", "pressed", "disabled" })
+                node.AddThemeStyleboxOverride(style, new StyleBoxEmpty());
+            var icon = new Control { Size = node.Size, MouseFilter = Control.MouseFilterEnum.Ignore };
+            node.AddChild(icon);
+            icon.AddChild(art);
+            art.MouseFilter = Control.MouseFilterEnum.Ignore;
+            art.FocusMode = Control.FocusModeEnum.None;
+            art.PivotOffset = art.Size / 2;
+            art.Position = (node.Size - art.Size) / 2;
+            art.Scale = Vector2.One * (node.Size.X * scale / art.Size.X);
+            icon.Modulate = new Color(1, 1, 1, done ? .5f : id == Camp && !enabled ? .52f : 1);
+            float progress = enabled ? 0 : 1;
+            node.Draw += () =>
+            {
+                var c = node.Size / 2;
+                if (id != Camp)
+                    for (int n = 0; n < 4; n++)
+                    {
+                        var a = c + new Vector2(Mathf.Sin(n * 1.2f) * .055f, 1.94f - n * .22f) * radius;
+                        node.DrawLine(a, a + Vector2.Up * radius * .13f,
+                            new Color(done || enabled && n < progress * 4 ? "763222" : "58352270"), 3, true);
+                    }
+                if (enabled)
+                {
+                    node.DrawCircle(c, radius, new Color("ffdd7755"));
+                    node.DrawArc(c, radius, -.5f, -.5f + 6.6f * progress, 48, new Color("81291b"), 3, true);
+                    node.DrawArc(c + new Vector2(2,-1), radius * .94f, 2, 2 + 4 * progress, 32, new Color("81291b"), 2, true);
+                }
+                if (done) node.DrawLine(c + new Vector2(-.7f,.7f)*radius, c + new Vector2(.7f,-.7f)*radius, new Color("67251e"), 3, true);
+            };
+            if (enabled)
+            {
+                icon.Modulate = new Color(1,1,1,.55f);
+                var reveal = node.CreateTween();
+                reveal.TweenMethod(Callable.From<float>(t => { progress = t; node.QueueRedraw(); }), 0f, 1f, .42);
+                reveal.Parallel().TweenProperty(icon, "modulate:a", 1f, .3);
+                reveal.Parallel().TweenProperty(node, "scale", Vector2.One * 1.1f, .32);
+                reveal.TweenProperty(node, "scale", Vector2.One, .18);
+            }
+            Tween? zoom = null;
+            void Hover(float amount)
+            {
+                zoom?.Kill();
+                zoom = icon.CreateTween().SetTrans(Tween.TransitionType.Sine);
+                zoom.TweenProperty(icon, "scale", Vector2.One * amount, .14);
+            }
+            node.MouseEntered += () => Hover(1.1f);
+            node.MouseExited += () => Hover(1);
+            icon.PivotOffset = icon.Size / 2;
+        }
+        var fire = new TextureRect
+        {
+            Texture = ResourceLoader.Load<Texture2D>(NNormalMapPoint.IconPath(NNormalMapPoint.IconName(MapPointType.RestSite))),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, Size = Vector2.One * 100,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered
+        };
+        FinalRoom(Camp, map.Camp, camp, "首领前休息 · 探索结束后开放，不消耗步数", fire, .68f);
+        void Portrait(int id, MapPoint point, Vector2 pos, MegaCrit.Sts2.Core.Models.EncounterModel encounter)
+        {
+            var portrait = NBossMapPoint.Create(point, screen, encounter, s);
+            FinalRoom(id, point, pos, (id == SecondBoss ? "第二首领 · " : "首领 · ") +
+                encounter.Title.GetFormattedText(), portrait, .86f);
+            // This paper stays warm across acts. Tint only our copy of the map illustration.
+            var ink = new Color(choices.ContainsKey(id) ? "422016" : "583825");
+            var paper = new Color("b69770");
+            if (encounter.BossNodeSpineResource != null)
+            {
+                var sprite = new MegaCrit.Sts2.Core.Bindings.MegaSpine.MegaSprite(portrait.GetNode<Node2D>("%SpineSprite"));
+                var material = (ShaderMaterial)sprite.GetNormalMaterial()!.Duplicate();
+                material.SetShaderParameter("black_layer_color", ink);
+                material.SetShaderParameter("map_color", paper);
+                sprite.SetNormalMaterial(material);
+            }
+            else
+            {
+                portrait.GetNode<TextureRect>("%PlaceholderImage").SelfModulate = ink;
+                portrait.GetNode<TextureRect>("%PlaceholderOutline").SelfModulate = paper;
+            }
+            foreach (var child in portrait.FindChildren("*", "Control", true, false).OfType<Control>())
+                child.MouseFilter = Control.MouseFilterEnum.Ignore;
+        }
+        Portrait(Boss, map.BossMapPoint, twice ? camp - Vector2.Down * radius * 3.1f : firstBoss, s.Act.BossEncounter);
+        if (map.SecondBossMapPoint is { } second) Portrait(SecondBoss, second, firstBoss, s.Act.SecondBossEncounter!);
+        var actions = new List<(string text, string color, Action? run)>();
+        actions.Add(($"剩余 {b.Left} 步", "213346", null));
+        // Keep planning controls where the native drawing tools normally sit.
+        int planned = map.Plan.Cells.Count;
+        float toolWidth = Math.Min(108, (left - 48) / 3.4f);
+        float toolY = bg.Size.Y - 89;
+        void Trim(int count)
+        {
+            map.Plan.Reset(count);
+            Draw(screen);
+        }
+        var undo = Add("撤回", new(28, toolY), new(toolWidth, 48), "14212bd9",
+            planned > 0 ? () => Trim(planned - 1) : null, border: false);
+        var clear = Add("清空", new(32 + toolWidth, toolY), new(toolWidth, 48), "14212bd9",
+            planned > 0 ? () => Trim(0) : null, border: false);
+        var layout = Add(regularGrid ? "手绘布局" : "规则布局", new(36 + 2 * toolWidth, toolY),
+            new(1.4f * toolWidth, 48), "14212bd9", () =>
+            {
+                regularGrid = !regularGrid;
+                Draw(screen);
+            }, border: false);
+        layout.TooltipText = $"切换到{layout.Text}，保留已规划路线";
+        undo.TooltipText = "撤回最后一步规划";
+        clear.TooltipText = "清空规划路线";
+        foreach (var tool in new[] { undo, clear })
+            tool.AddThemeColorOverride("font_disabled_color", new Color("859197"));
+        if (planned > 0) actions.Add(($"规划余 {map.Plan.Preview.Left} 步", "145650", null));
+        if (Boots(s) is { } boots && !start && choices.Keys.Any(i => i >= 0 && !moves.ContainsKey(i)))
+        {
+            var owner = s.Players.Count > 1 ? $"P{s.GetPlayerSlotIndex(boots.Owner) + 1} " : "";
+            actions.Add((map.Flying ? "取消飞行" : $"{owner}飞鞋 × {boots.DisplayAmount}", "5d408a", () => { map.Flying = !map.Flying; Draw(screen); }));
+        }
+        if (gateAvailable) actions.Add(("使用传送阵", "815019", () => GateDialog(true)));
+        float width = Math.Min(220, (bg.Size.X - 2 * (44 + 3.4f * toolWidth)) / actions.Count);
+        for (int j = 0; j < actions.Count; j++)
+        {
+            var a = actions[j];
+            var button = Add(a.text, new((bg.Size.X - width * actions.Count) / 2 + j * width + 4, bg.Size.Y - 91), new(width - 8, 45), a.color, a.run);
+            if (a.text.Contains("飞鞋") || a.text == "取消飞行")
+                button.TooltipText = "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
+        }
+        string help = rescue ? "死路可从起点邻格继续" : b.Rescued ? "已脱困" : "脱困共 2 步";
+        if (s.Players.Count > 1)
+        {
+            var sync = RunManager.Instance.MapSelectionSynchronizer;
+            var votes = s.Players.Select(p => sync.GetVote(p)?.coord).ToArray();
+            for (int i = 0; i < 121; i++)
+            {
+                var coord = i == Board.Center ? map.StartingMapPoint.coord : map.Cell(i).coord;
+                int count = votes.Count(v => v == coord);
+                if (count > 0) Badge(bg.GetChild<Button>(i), count + (i == b.Position && b.GoldExit >= 0 ? "金" : "票"), true, true);
+            }
+            foreach (var (id, button) in exits)
+            {
+                var coord = id == Camp ? map.Camp.coord : id == Boss ? map.BossMapPoint.coord : map.SecondBossMapPoint!.coord;
+                int count = votes.Count(v => v == coord);
+                if (count > 0) Badge(button, count + "票", true, true);
+            }
+            help = $"队伍投票 {votes.Count(v => v.HasValue)}/{votes.Length}  " +
+                (sync.GetVote(LocalContext.GetMe(s)!).HasValue ? "等待队友" : "点击投票");
+        }
+        var rules = new Label
+        {
+            Text = $"金框可走    右键拖动规划或回撤    传送 2 步或 {Board.Fare} 金币 · Shift 规划金币    {help}    * 隐藏资源",
+            Position = new(0, bg.Size.Y - 41),
+            Size = new(bg.Size.X, 36),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        rules.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)(bg.Size.X / 50)));
+        rules.AddThemeColorOverride("font_color", new Color("fff0cf"));
+        rules.AddThemeConstantOverride("outline_size", 6);
+        rules.AddThemeColorOverride("font_outline_color", new Color("211609"));
+        bg.AddChild(rules);
+
+        if (map.GateEvent && gateAvailable)
+        {
+            var shade = new ColorRect { Size = bg.Size, Color = new Color("100d0ac9"), Name = "GateEvent" };
+            bg.AddChild(shade);
+            var mid = bg.Size / 2;
+            var box = new Vector2(Math.Min(520, bg.Size.X * .8f), 56);
+            var dialogTop = mid - new Vector2(box.X / 2, 143);
+            bool team = s.Players.Count > 1;
+            var sync = RunManager.Instance.MapSelectionSynchronizer;
+            string Votes(int cell) => team ? $"   ·   {s.Players.Count(p => sync.GetVote(p)?.coord == map.Cell(cell).coord)} 票" : "";
+            int exit = b.GoldExit;
+            bool steps = choices.ContainsKey(exit), gold = choices.ContainsKey(GoldGate);
+            string letter = b.Links.Keys.Take(2).Contains(exit) ? "A" : "B";
+            Add($"传送阵 {letter}   ·   选择{(team ? "全队" : "")}通行代价", dialogTop, box, "30241a");
+            Add((steps ? "消耗 2 步" : "步数不足 2 步") + Votes(exit), dialogTop + new Vector2(0, 70), box,
+                steps ? "235755" : "453e36", steps ? () => Select(exit) : null).Name = "GateSteps";
+            string fare = team ? $"每人支付 {Board.Fare} 金币" : $"支付 {Board.Fare} 金币";
+            Add((gold ? fare + "   ·   不耗步数" : team ? $"有队员不足 {Board.Fare} 金币" : $"不足 {Board.Fare} 金币") + Votes(b.Position),
+                dialogTop + new Vector2(0, 136), box, gold ? "80501d" : "453e36", gold ? () => Select(GoldGate) : null).Name = "GateGold";
+            Add("返回地图", dialogTop + new Vector2(0, 218), box, "36302a", () => GateDialog(false)).Name = "GateCancel";
+        }
+
+        // Native sharing temporarily reparents and resizes the map in a SubViewport.
+        var panelSize = bg.Size;
+        float header = ui.RelicInventory.GetBottomOfInventory().Y;
+        var bounds = new Control
+        {
+            Position = origin + Vector2.Down * header,
+            Size = new(side, side - header),
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        bg.AddChild(bounds);
+        bg.TreeEntered += () =>
+        {
+            bg.Size = panelSize;
+            bool sharing = bg.GetParent() != screen;
+            if (sharing) bg.Position = -origin;
+            // Keep the 121 rooms and their route badges, omit the toolbar.
+            foreach (var control in bg.GetChildren().OfType<Control>().Skip(121))
+                control.Visible = !sharing;
+        };
+        screen.GetNode<NMapShareButton>("%ShareButton").Initialize(screen, bg, bounds);
+    }
+
+    static void DrawCompass(Button button, bool bright)
+    {
+        var c = button.Size / 2;
+        float r = c.X * .8f;
+        var ink = new Color(bright ? "512817" : "583522bb");
+        button.DrawArc(c, r * .64f, -.2f, 6.2f, 40, ink, 1.6f, true);
+        for (int i = 0; i < 4; i++)
+        {
+            var dir = Vector2.Up.Rotated(i * Mathf.Pi / 2 - .12f);
+            var tip = c + dir * r;
+            var basePoint = c + dir * r * .2f;
+            var wing = dir.Orthogonal() * r * .2f;
+            button.DrawColoredPolygon([c, basePoint + wing, tip], ink);
+            button.DrawPolyline([tip, basePoint - wing, c], ink, 1.4f, true);
+        }
+        button.DrawCircle(c, r * .11f, ink);
+    }
+
+    static void Badge(Button btn, string text, bool right, bool vote = false)
+    {
+        float side = btn.Size.X * (vote ? .49f : .36f);
+        var tag = new Label
+        {
+            Text = text,
+            Position = new(right ? btn.Size.X - side : 1, right && !vote ? btn.Size.Y - side : 1),
+            Size = Vector2.One * side,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        tag.AddThemeFontSizeOverride("font_size", (int)(side * (vote ? .45f : .7f)));
+        tag.AddThemeConstantOverride("outline_size", 4);
+        tag.AddThemeColorOverride("font_outline_color", new Color("101923"));
+        btn.AddChild(tag);
+    }
+
+    static void DrawGate(Control btn, Color ink)
+    {
+        var c = btn.Size / 2;
+        float r = c.X * .39f;
+        foreach (float f in new[] { 1f, .72f }) btn.DrawArc(c, r * f, 0, Mathf.Tau, 48, ink, 1.5f, true);
+        for (int j = 0; j < 8; j++)
+        {
+            var dir = Vector2.Up.Rotated(j * Mathf.Tau / 8);
+            btn.DrawLine(c + dir * r * .72f, c + dir * r, ink, 1.5f, true);
+            if (j % 2 == 0) btn.DrawCircle(c + dir * r, 1.25f, ink);
+        }
+    }
+}

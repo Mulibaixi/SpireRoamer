@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GameDir Condition="'$(GameDir)'==''">E:\SteamLibrary\steamapps\common\Slay the Spire 2</GameDir>
+    <DataDir>$(GameDir)\data_sts2_windows_x86_64</DataDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="$(DataDir)\sts2.dll" Private="false"/>
+    <Reference Include="GodotSharp" HintPath="$(DataDir)\GodotSharp.dll" Private="false"/>
+    <Reference Include="0Harmony" HintPath="$(DataDir)\0Harmony.dll" Private="false"/>
+    <None Update="SpireRoamer.json" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

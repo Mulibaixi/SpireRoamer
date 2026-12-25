@@ -3,7 +3,7 @@
   "name":"尖塔漫游 Spire Roamer · 地图重构 Mod",
   "author":"SpireRoamer",
   "description":"《杀戮尖塔 2》地图重构 Mod。单人及多人标准模式下，每幕从地图中央出发，用 23 步探索四个区域。",
-  "version":"0.4.4",
+  "version":"0.4.5",
   "min_game_version":"0.115.0",
   "has_pck":false,
   "has_dll":true,

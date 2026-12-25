@@ -19,6 +19,31 @@ public static class Panel
     static readonly Color GateA = new("005454"), GateB = new("802d13");
 
     static bool regularGrid;
+    // Keep selections on the map screen while the room controls are rebuilt.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NMapScreen, HashSet<MapPointType>> Pins = new();
+
+    static Control PinMark(Control item)
+    {
+        var mark = new Control { Name = "RoamerPin", MouseFilter = Control.MouseFilterEnum.Ignore };
+        item.AddChild(mark);
+        mark.Draw += () => mark.DrawCircle(new Vector2(8, item.Size.Y / 2), 5, GateB);
+        return mark;
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NMapLegendItem), nameof(NMapLegendItem._Ready))]
+    static void BindLegend(NMapLegendItem __instance, MapPointType ____pointType)
+    {
+        __instance.Released += _ =>
+        {
+            if (Mod.State?.Map is not RealmMap || NMapScreen.Instance is not { } screen) return;
+            var pins = Pins.GetOrCreateValue(screen);
+            var mark = __instance.GetNodeOrNull<Control>("RoamerPin") ?? PinMark(__instance);
+            mark.Visible = !pins.Remove(____pointType);
+            if (mark.Visible) pins.Add(____pointType);
+            screen.HighlightPointType(____pointType);
+        };
+    }
+
     static readonly Vector2[] PaperPoints = Layout();
 
     static Vector2[] Layout()
@@ -286,6 +311,9 @@ public static class Panel
         __instance.GetNode<Control>("%DrawingTools").Show();
         __instance.GetNode<NMapShareButton>("%ShareButton").Initialize(__instance, paper, __instance.GetNode<Control>("%MapBg"));
         var legend = __instance.GetNode<Control>("MapLegend");
+        Pins.Remove(__instance);
+        foreach (var item in legend.GetNode("LegendItems").GetChildren())
+            item.GetNodeOrNull<Control>("RoamerPin")?.Hide();
         var row = legend.GetNode<Control>("GateLegend");
         legend.RemoveChild(row);
         row.QueueFree();
@@ -296,11 +324,7 @@ public static class Panel
     {
         var old = screen.GetNodeOrNull<Control>(Id);
         if (old != null) { screen.RemoveChild(old); old.QueueFree(); }
-        if (Mod.State is not { Map: RealmMap map } s)
-        {
-            GoldenRoute.Refresh(screen);
-            return;
-        }
+        if (Mod.State is not { Map: RealmMap map } s) return;
         var b = map.Board;
         bool beads = HasBeads(s);
         bool Revealed(int i) => Known(map, beads, i);
@@ -318,14 +342,20 @@ public static class Panel
         float left = (bg.Size.X - unit * 11) / 2;
         float margin = (bg.Size.Y - 96 - unit * 11) / 2;
         var legend = screen.GetNode<Control>("MapLegend");
+        var pins = Pins.GetOrCreateValue(screen);
         if (!legend.HasNode("GateLegend"))
         {
             legend.Size += new Vector2(0, 54);
-            var row = new Control { Name = "GateLegend", Position = new(46, 389), Size = new(260, 50),
+            var row = new Button { Name = "GateLegend", Flat = true, ToggleMode = true, FocusMode = Control.FocusModeEnum.None,
+                Position = new(46, 389), Size = new(260, 50),
                 MouseFilter = Control.MouseFilterEnum.Stop, TooltipText =  $"点击对端选择消耗 2 步或每人支付 {Board.Fare} 金币。按住 Shift 右键规划金币传送。" };
             legend.AddChild(row);
+            var mark = PinMark(row);
+            mark.Hide();
+            row.Toggled += on => mark.Visible = on;
             var template = legend.GetNode<MegaLabel>("LegendItems/EliteLegendItem/MegaLabel");
             var title = (MegaLabel)template.Duplicate();
+            title.MouseFilter = Control.MouseFilterEnum.Ignore;
             row.AddChild(title);
             title.Position = template.Position;
             title.SetTextAutoSize("传送阵");
@@ -495,7 +525,7 @@ public static class Panel
                 pulse.TweenProperty(btn, "scale", Vector2.One * 1.06f, .85);
                 pulse.TweenProperty(btn, "scale", Vector2.One, .85);
             }
-            if (active)
+            if (active && kind != Kind.Gate)
             {
                 Tween? hover = null;
                 void Zoom(float scale)
@@ -519,21 +549,36 @@ public static class Panel
                     var ink = a ? GateA : GateB;
                     btn.AddThemeColorOverride("font_disabled_color", ink);
                     btn.Draw += () => DrawGate(btn, ink);
-                    var key = legend.GetNode<Control>("GateLegend");
+                    var key = legend.GetNode<Button>("GateLegend");
                     btn.PivotOffset = btn.Size / 2;
-                    void Enlarge() => btn.CreateTween().TweenProperty(btn, "scale", Vector2.One * 1.4f, .16);
-                    void Restore() => btn.CreateTween().TweenProperty(btn, "scale", Vector2.One, .16);
+                    Tween? zoom = null;
+                    bool overKey = key.IsHovered(), overTile = false;
+                    float Scale() => key.ButtonPressed || overKey ? 1.4f : active && overTile ? 1.1f : 1;
+                    void RefreshGate()
+                    {
+                        zoom?.Kill();
+                        zoom = btn.CreateTween();
+                        zoom.TweenProperty(btn, "scale", Vector2.One * Scale(), .16);
+                    }
+                    void EnterKey() { overKey = true; RefreshGate(); }
+                    void ExitKey() { overKey = false; RefreshGate(); }
+                    void ToggleGate(bool _) => RefreshGate();
                     void Bind()
                     {
-                        key.MouseEntered += Enlarge;
-                        key.MouseExited += Restore;
+                        btn.Scale = Vector2.One * Scale();
+                        key.MouseEntered += EnterKey;
+                        key.MouseExited += ExitKey;
+                        key.Toggled += ToggleGate;
                     }
+                    btn.MouseEntered += () => { overTile = true; RefreshGate(); };
+                    btn.MouseExited += () => { overTile = false; RefreshGate(); };
                     Bind();
                     btn.TreeEntered += Bind;
                     btn.TreeExiting += () =>
                     {
-                        key.MouseEntered -= Enlarge;
-                        key.MouseExited -= Restore;
+                        key.MouseEntered -= EnterKey;
+                        key.MouseExited -= ExitKey;
+                        key.Toggled -= ToggleGate;
                     };
                 }
                 else if (kind != Kind.Empty)
@@ -580,12 +625,13 @@ public static class Panel
                     }
                     btn.AddChild(icon);
                     icon.PivotOffset = btn.Size * .34f;
+                    if (pins.Contains(type)) icon.Scale = Vector2.One * 1.4f;
                     Tween? highlight = null;
                     void Highlight(MapPointType selected)
                     {
                         highlight?.Kill();
                         highlight = icon.CreateTween().SetEase(Tween.EaseType.Out).SetTrans(Tween.TransitionType.Back);
-                        highlight.TweenProperty(icon, "scale", Vector2.One * (selected == type ? 1.4f : 1), .18);
+                        highlight.TweenProperty(icon, "scale", Vector2.One * (selected == type || pins.Contains(type) ? 1.4f : 1), .18);
                     }
                     screen.PointTypeHighlighted += Highlight;
                     icon.TreeEntered += () => screen.PointTypeHighlighted += Highlight;

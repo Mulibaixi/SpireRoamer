@@ -15,6 +15,9 @@ public sealed class RealmMap : ActMap
     public readonly Board Board;
     public readonly Route Plan;
     public MapPoint Camp => Cell(Board.Center);
+    internal readonly MapView View = new();
+    internal readonly List<(int Slot, MapCoord Coord)> Votes = [];
+    internal bool Locked;
     internal bool GateEvent;
     internal bool Flying;
     internal bool Pending;
@@ -122,10 +125,11 @@ public static class Mod
         return false;
     }
 
-    [HarmonyPrefix, HarmonyPatch(typeof(RunManager), nameof(RunManager.EnterMapPointInternal))]
-    static void Floor(ref int actFloor)
+    // The async entry wrapper can be inlined. Set the floor on the actual state machine.
+    [HarmonyPrefix, HarmonyPatch(typeof(RunManager), nameof(RunManager.EnterMapPointInternal), MethodType.Async)]
+    static void Floor(ref int ___actFloor)
     {
-        if (State is { Map: RealmMap m } s) actFloor = RoomCoords(s, m).Count();
+        if (State is { Map: RealmMap m } s) ___actFloor = RoomCoords(s, m).Count();
     }
 
     // Vanilla assumes that a map row is also a chronological history index.

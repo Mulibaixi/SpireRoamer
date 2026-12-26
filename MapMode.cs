@@ -44,6 +44,16 @@ static class MapMode
         if (Godot.FileAccess.FileExists(Path)) Settings.Load(Path);
     }
 
+    internal static float Zoom
+    {
+        get => Math.Clamp(Settings.GetValue("map", "zoom", 1f).AsSingle(), .8f, 2f);
+        set
+        {
+            Settings.SetValue("map", "zoom", value);
+            Settings.Save(Path);
+        }
+    }
+
     static bool Preference => Settings.GetValue("map", "enabled", true).AsBool();
     static RoamerModeMessage mode;
     static string slot = "";
@@ -109,7 +119,7 @@ static class MapMode
     }
 
     [HarmonyPrefix, HarmonyPatch(typeof(RunManager), nameof(RunManager.GenerateMap))]
-    static bool Prepare(ref Task __result)
+    static bool PrepareMap(ref Task __result)
     {
         if (!InRun) return true;
         int act = Mod.State!.CurrentActIndex;

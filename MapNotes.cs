@@ -84,7 +84,9 @@ public static partial class Panel
         if (Mod.State is not { Map: RealmMap map } s || s.CurrentActIndex != note.Act) return;
         var player = s.Players.FirstOrDefault(p => p.NetId == sender);
         if (player == null || LocalContext.IsMe(player)) return;
-        map.View.ApplyNote(s.GetPlayerSlotIndex(player), note);
+        int slot = s.GetPlayerSlotIndex(player);
+        map.View.ApplyNote(slot, note);
+        if (note.Kind == NoteKind.Plan && map.View.Focus == slot) RefreshSummary(s, map);
     }
 
     static void SendNote(RunState s, RealmMap map, MapNote note)

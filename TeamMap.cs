@@ -130,6 +130,7 @@ public static partial class Panel
             {
                 if (!view.Hidden.Remove(slot)) view.Hidden.Add(slot);
                 Update();
+                RefreshSummary(s, map);
             };
             Update();
         }
@@ -165,7 +166,15 @@ public static partial class Panel
                 ink.A = focus ? 1 : view.Focus >= 0 ? .15f : slot == me ? 1 : .64f;
                 var shift = d.Normalized().Orthogonal() * unit * .091f * (j - (lanes.Count - 1) * .5f);
                 var gap = d.Normalized() * unit * .21f;
-                paper.DrawLine(a + gap + shift, a + d - gap + shift, ink, unit * (focus ? .087f : slot == me ? .069f : .046f), true);
+                float width = unit * (focus ? .087f : slot == me ? .069f : .046f);
+                if (Board.Near(from).Contains(to))
+                    paper.DrawLine(a + gap + shift, a + d - gap + shift, ink, width, true);
+                else
+                {
+                    // A jump connects two stops without visiting the rooms in between.
+                    ink.A *= .72f;
+                    paper.DrawDashedLine(a + gap + shift, a + d - gap + shift, ink, width * .78f, unit * .15f, true);
+                }
             }
         }
     }

@@ -204,7 +204,25 @@ public sealed class Route(Board board)
             if (fly) Used++;
         }
     }
-    public bool Drag(int i, int boots = 0, bool pay = false, int gold = 0)
+    public bool IsTransferExit(int i)
+    {
+        int index = Cells.IndexOf(i);
+        return index >= 0 && board.Links.TryGetValue(index == 0 ? board.Position : Cells[index - 1], out int exit) && exit == i;
+    }
+    public bool SwitchFare(int exit)
+    {
+        if (!IsTransferExit(exit)) return false;
+        if (Paid.Contains(exit))
+        {
+            // Even a free final hop needs one step left to enter the gate.
+            if (Preview.Left < 2 || Preview.Left == 2 && Paid.Contains(Cells[^1]) && Cells[^1] != exit) return false;
+            Paid.Remove(exit);
+        }
+        else Paid.Add(exit);
+        Reset(Cells.Count);
+        return true;
+    }
+    public bool Drag(int i, int boots = 0, bool pay = false)
     {
         if (i == Preview.Position) return false;
         var moves = Preview.Choices();
@@ -214,7 +232,6 @@ public sealed class Route(Board board)
         if (index >= 0) { Reset(index + 1); return true; }
         if (pay && i >= 0 && i == Preview.GoldExit)
         {
-            if (gold < (Paid.Count + 1) * Board.Fare) return false;
             Preview.Move(i, pay: true);
             Paid.Add(i);
             Cells.Add(i);

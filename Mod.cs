@@ -13,7 +13,27 @@ namespace SpireRoamer;
 public sealed class RealmMap : ActMap
 {
     public readonly Board Board;
-    public readonly Route Plan;
+    public Route Plan;
+    internal readonly Route[] Routes;
+
+    // Only the selected draft is shared. Keep both while walking their common prefix.
+    internal void SelectRoute(Route target)
+    {
+        if (target.Cells.Count == 0)
+        {
+            target.Cells.AddRange(Plan.Cells);
+            target.Paid.UnionWith(Plan.Paid);
+            target.Reset(target.Cells.Count);
+        }
+        Plan = target;
+    }
+
+    internal void AdvanceRoutes(int cell, bool paid = false)
+    {
+        foreach (var route in Routes) route.Advance(cell, paid);
+        if (Routes.All(r => r.Cells.Count == 0)) Plan = Routes[0];
+    }
+
     public MapPoint Camp => Cell(Board.Center);
     internal readonly MapView View = new();
     internal readonly List<(int Slot, MapCoord Coord)> Votes = [];
@@ -34,7 +54,8 @@ public sealed class RealmMap : ActMap
             SecondBossMapPoint = new MapPoint(5, 13) { PointType = MapPointType.Boss };
             BossMapPoint.AddChildPoint(SecondBossMapPoint);
         }
-        Plan = new Route(Board);
+        Routes = [new Route(Board), new Route(Board)];
+        Plan = Routes[0];
         for (int i = 0; i < 121; i++)
         {
             Grid[i % 11, i / 11 + 1] = new MapPoint(i % 11, i / 11 + 1)
@@ -113,7 +134,7 @@ public static class Mod
             foreach (var point in __0.GetAllMapPoints())
                 foreach (var coat in point.Quests.OfType<FurCoat>())
                     map.GetPoint(point.coord)?.AddQuest(coat);
-        map.Plan.Reset();
+        foreach (var route in map.Routes) route.Reset();
         __0 = map;
     }
 

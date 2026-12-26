@@ -2,6 +2,7 @@ using MegaCrit.Sts2.addons.mega_text;
 using Godot;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Nodes;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Map;
@@ -194,7 +195,7 @@ public static partial class Panel
             _ = MegaCrit.Sts2.Core.Commands.PlayerCmd.LoseGold(Board.Fare, player, MegaCrit.Sts2.Core.Entities.Gold.GoldLossType.Spent);
         m.GateEvent = false;
         m.Flying = false;
-        m.Plan.Advance(exit, true);
+        m.AdvanceRoutes(exit, true);
         SharePlan(s,m);
     }
 
@@ -205,7 +206,7 @@ public static partial class Panel
         if (fly) Boots(s)!.TimesUsed++;
         m.GateEvent = false;
         m.Flying = false;
-        m.Plan.Advance(i);
+        m.AdvanceRoutes(i);
         SharePlan(s,m);
     }
 
@@ -296,6 +297,13 @@ public static partial class Panel
         legend.RemoveChild(row);
         row.QueueFree();
         legend.Size -= new Vector2(0, 54);
+        RefreshEventLegend(legend);
+    }
+
+    static void RefreshEventLegend(Control legend)
+    {
+        var item = legend.GetNode<NMapLegendItem>("LegendItems/UnknownLegendItem");
+        item.Call(NMapLegendItem.MethodName.SetLocalizedFields, item.Name.ToString());
     }
 
     static void Draw(NMapScreen screen)
@@ -316,8 +324,9 @@ public static partial class Panel
         float top = Math.Max(88, ui.RelicInventory.GetBottomOfInventory().Y) + 8;
         hud.Position = new(0, top);
         hud.Size = screen.GetViewportRect().Size - hud.Position;
+        // This rectangle frames the initial view. Let the paper scroll behind the HUD.
         var clip = new Control { Name = "Clip", Size = hud.Size - new Vector2(0,96),
-            ClipContents = true, MouseFilter = Control.MouseFilterEnum.Ignore };
+            MouseFilter = Control.MouseFilterEnum.Ignore };
         hud.AddChild(clip);
         var bg = new Control { Name = "Paper", Size = hud.Size, MouseFilter = Control.MouseFilterEnum.Ignore };
         clip.AddChild(bg);
@@ -329,17 +338,18 @@ public static partial class Panel
         viewport.SizeChanged += Resize;
         hud.TreeExiting += () => viewport.SizeChanged -= Resize;
         screen.MoveChild(hud, screen.GetNode<Control>("MapLegend").GetIndex());
-        float unit = Math.Min((bg.Size.Y - 214) / 11, bg.Size.X / 22);
+        float unit = Math.Min((clip.Size.Y - 118) / 11, clip.Size.X / 28);
         float left = (bg.Size.X - unit * 11) / 2;
-        float margin = (bg.Size.Y - 96 - unit * 11) / 2;
+        float margin = (clip.Size.Y - unit * 11) / 2;
         var legend = screen.GetNode<Control>("MapLegend");
         var pins = Pins.GetOrCreateValue(screen);
         if (!legend.HasNode("GateLegend"))
         {
+            RefreshEventLegend(legend);
             legend.Size += new Vector2(0, 54);
             var row = new Button { Name = "GateLegend", Flat = true, ToggleMode = true, FocusMode = Control.FocusModeEnum.None,
                 Position = new(46, 389), Size = new(260, 50),
-                MouseFilter = Control.MouseFilterEnum.Stop, TooltipText =  $"点击对端选择消耗 2 步或每人支付 {Board.Fare} 金币。按住 Shift 右键规划金币传送。" };
+                MouseFilter = Control.MouseFilterEnum.Stop, TooltipText = $"点击对端选择消耗 2 步或每人支付 {Board.Fare} 金币。\nShift + 右键点对端可规划金币传送，再点可切换支付方式。" };
             legend.AddChild(row);
             var mark = PinMark(row);
             mark.Hide();
@@ -360,8 +370,10 @@ public static partial class Panel
             symbol.Draw += () => DrawGate(symbol, GateA);
             row.AddChild(symbol);
         }
+        // The sheet has transparent padding above and below its curled edges.
         float side = unit * 14.9f;
-        var origin = new Vector2((bg.Size.X - side) / 2 + unit * .16f, margin - unit * 2.12f);
+        float paperHeight = Math.Min(side, clip.Size.Y * 1.06f);
+        var origin = new Vector2((bg.Size.X - side) / 2 + unit * .16f, (clip.Size.Y - paperHeight) / 2);
         var upper = screen.GetNode<TextureRect>("%MapBg/MapTop").Texture;
         var lower = screen.GetNode<TextureRect>("%MapBg/MapBot").Texture;
         bg.Draw += () =>
@@ -370,10 +382,11 @@ public static partial class Panel
             {
                 float h = tex.GetWidth() / 2f;
                 float y = tex == upper ? 0 : tex.GetHeight() - h;
-                var dest = new Rect2(origin + Vector2.Down * (tex == upper ? 0 : side / 2), new Vector2(side, side / 2));
+                var dest = new Rect2(origin + Vector2.Down * (tex == upper ? 0 : paperHeight / 2), new Vector2(side, paperHeight / 2));
                 bg.DrawTextureRectRegion(tex, dest, new Rect2(0, y, tex.GetWidth(), h));
             }
         };
+        var buttonFont = FontManager.GetSubstituteFont("zhs", FontType.Regular);
         Button Add(string text, Vector2 position, Vector2 size, string color, Action? click = null, bool tile = false, bool border = true)
         {
             var btn = new Button
@@ -385,7 +398,8 @@ public static partial class Panel
                 FocusMode = Control.FocusModeEnum.None,
                 ClipText = true
             };
-            btn.AddThemeFontSizeOverride("font_size", Math.Min(24, (int)(unit * .34)));
+            if (text.Length > 0 && buttonFont != null) btn.AddThemeFontOverride("font", buttonFont);
+            btn.AddThemeFontSizeOverride("font_size", tile ? (int)(unit * .34) : 22);
             btn.AddThemeColorOverride("font_disabled_color", new Color(tile ? "49311f" : "e2eced"));
             StyleBoxFlat Style(string fill)
             {
@@ -661,7 +675,8 @@ public static partial class Panel
                 var number = Badge(btn, badges[i].ToString(), false);
                 if (step >= 0)
                 {
-                    number.AddThemeColorOverride("font_color", ownInk.Lightened(.36f));
+                    number.AddThemeColorOverride("font_color", ownInk.Lightened(.78f));
+                    number.AddThemeFontSizeOverride("font_size", (int)(unit * .27f));
                     if (dim) number.Modulate = new Color(1,1,1,.25f);
                 }
             }
@@ -677,6 +692,21 @@ public static partial class Panel
         bool twice = map.SecondBossMapPoint != null;
         var camp = firstBoss + Vector2.Down * radius * 3.1f;
         if (twice) camp.Y += radius * 2.9f;
+        // On narrow screens the legend fits below the boss portrait and camp.
+        float legendX = bg.Size.X * .8f;
+        float legendY = legend.Position.Y;
+        if (legendX < firstBoss.X + radius * 1.6f)
+            legendY = Math.Max(legendY, top + camp.Y + radius * 1.35f);
+        var oldPosition = legend.Position;
+        var oldScale = legend.Scale;
+        legend.Position = new(legendX, legendY);
+        legend.Scale = Vector2.One * Math.Min(1, Math.Min((bg.Size.X - legendX - 12) / legend.Size.X,
+            (top + clip.Size.Y - legendY) / legend.Size.Y));
+        hud.TreeExiting += () =>
+        {
+            legend.Position = oldPosition;
+            legend.Scale = oldScale;
+        };
         var slip = new Control
         {
             Position = firstBoss - new Vector2(2.9f, 1.7f) * radius,
@@ -815,28 +845,59 @@ public static partial class Panel
             }, border: false);
         layout.TooltipText = $"切换到{layout.Text}，保留已规划路线";
         undo.TooltipText = "撤回最后一步规划";
-        clear.TooltipText = "清空规划路线";
+        clear.TooltipText = "只清空当前路线，保留另一条方案";
         foreach (var tool in new[] { undo, clear })
             tool.AddThemeColorOverride("font_disabled_color", new Color("859197"));
-        if (planned > 0) actions.Add(($"规划余 {map.Plan.Preview.Left} 步", "145650", null));
+        bool comparing = map.Routes.Any(r => r.Cells.Count > 0);
+        if (comparing)
+        {
+            foreach (var route in map.Routes)
+            {
+                string name = route == map.Routes[0] ? "A" : "B";
+                bool selected = route == map.Plan;
+                string title = route.Cells.Count > 0 ? $"{name} 余 {route.Preview.Left} 步" :
+                    selected ? $"{name} 待规划" : $"复制到 {name}";
+                actions.Add((title, selected ? "145650" : "273641", selected ? null : () =>
+                {
+                    map.SelectRoute(route);
+                    SharePlan(s, map);
+                    Draw(screen);
+                }));
+            }
+        }
         if (Boots(s) is { } boots && !start && choices.Keys.Any(i => i >= 0 && !moves.ContainsKey(i)))
         {
             var owner = s.Players.Count > 1 ? $"P{s.GetPlayerSlotIndex(boots.Owner) + 1} " : "";
             actions.Add((map.Flying ? "取消飞行" : $"{owner}飞鞋 × {boots.DisplayAmount}", "5d408a", () => { map.Flying = !map.Flying; Draw(screen); }));
         }
         if (gateAvailable) actions.Add(("使用传送阵", "815019", () => GateDialog(true)));
-        float width = Math.Min(220, (bg.Size.X - 2 * (44 + 3.4f * toolWidth)) / actions.Count);
+        float width = Math.Min(comparing ? 174 : 220, (bg.Size.X - 2 * (44 + 3.4f * toolWidth)) / actions.Count);
         for (int j = 0; j < actions.Count; j++)
         {
             var a = actions[j];
             var button = Add(a.text, new((bg.Size.X - width * actions.Count) / 2 + j * width + 4, bg.Size.Y - 91), new(width - 8, 45), a.color, a.run);
+            if (width < 150) button.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)((width - 22) / 5)));
+            if (comparing && j is 1 or 2)
+            {
+                var route = map.Routes[j - 1];
+                string name = j == 1 ? "A" : "B";
+                button.Name = "Route" + name;
+                if (route == map.Plan)
+                {
+                    var selected = (StyleBoxFlat)button.GetThemeStylebox("disabled");
+                    selected.SetBorderWidthAll(2);
+                    selected.BorderColor = new Color("80e3c6");
+                }
+                else ((StyleBoxFlat)button.GetThemeStylebox("normal")).BorderColor = new Color("637d90");
+                button.TooltipText = route.Cells.Count == 0
+                    ? route == map.Plan ? "右键画路线" : $"将当前路线存为方案 {name}，可从任意岔路改画。原方案会保留。"
+                    : (route == map.Plan ? $"当前方案 {name}" : $"点击切换到方案 {name}") + "\n" + RouteText(s, map, route);
+            }
             if (a.text.Contains("飞鞋") || a.text == "取消飞行")
                 button.TooltipText = "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
         }
-        string help = rescue ? "死路可从起点邻格继续" : b.Rescued ? "已脱困" : "脱困共 2 步";
         if (s.Players.Count > 1)
         {
-            var sync = RunManager.Instance.MapSelectionSynchronizer;
             foreach (var group in map.Votes.GroupBy(v => v.Coord == map.Cell(b.Position).coord && b.GoldExit >= 0
                 ? map.Cell(b.GoldExit).coord : v.Coord))
             {
@@ -846,23 +907,20 @@ public static partial class Panel
                     bg.GetChild<Button>(c.row == 0 ? Board.Center : (c.row - 1) * 11 + c.col);
                 Dots(target, s, group.Select(v => v.Slot), unit);
             }
-            help = $"队伍投票 {map.Votes.Count}/{s.Players.Count}  " +
-                (map.Locked ? "投票已锁定" : sync.GetVote(LocalContext.GetMe(s)!).HasValue ? "已投票，可改选" : "点击投票");
         }
         var rules = new Label
         {
-            Text = $"金框可走    右键拖动规划或回撤    传送 2 步或 {Board.Fare} 金币 · Shift 规划金币    {help}    * 隐藏资源",
+            Name = "RouteSummary",
             Position = new(0, bg.Size.Y - 41),
             Size = new(bg.Size.X, 36),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
-        rules.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)(bg.Size.X / 50)));
-        rules.AddThemeColorOverride("font_color", new Color("fff0cf"));
         rules.AddThemeConstantOverride("outline_size", 6);
         rules.AddThemeColorOverride("font_outline_color", new Color("211609"));
         hud.AddChild(rules);
+        RefreshSummary(s, map);
 
         if (map.GateEvent && gateAvailable)
         {
@@ -895,7 +953,7 @@ public static partial class Panel
         var bounds = new Control
         {
             Position = origin + Vector2.Down * header,
-            Size = new(side, side - header),
+            Size = new(side, paperHeight - header),
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         bg.AddChild(bounds);

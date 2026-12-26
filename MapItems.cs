@@ -68,10 +68,15 @@ static class MapItems
     [HarmonyPostfix, HarmonyPatch(typeof(LocString), nameof(LocString.GetRawText))]
     static void Description(LocString __instance, ref string __result)
     {
-        if (__instance.LocTable is not ("relics" or "cards")) return;
+        if (__instance.LocTable is not ("relics" or "cards" or "map")) return;
         bool zh = LocManager.Instance.Language is "zhs" or "zht";
         string? text = __instance.LocEntryKey switch
         {
+            "LEGEND_UNKNOWN.title" or "LEGEND_UNKNOWN.hoverTip.title" when Mod.State?.Map is RealmMap =>
+                zh ? "事件" : "Event",
+            "LEGEND_UNKNOWN.hoverTip.description" when Mod.State?.Map is RealmMap => zh
+                ? "问号代表事件。空心圈表示尚未探明的房间，实心点表示空房。"
+                : "A question mark means an event. Hollow circles are unexplored rooms, solid dots are empty rooms.",
             "WINGED_BOOTS.description" or "WINGED_BOOTS.eventDescription" => zh
                 ? "每局可飞行[blue]2[/blue]次。沿已走路线免费折返，再花费[blue]1[/blue]步进入相邻的未探索房间。"
                 : "Twice per run, backtrack along your route for free, then spend 1 step to enter an adjacent unexplored room.",

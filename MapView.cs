@@ -152,8 +152,6 @@ public static partial class Panel
             v.Pan = Vector2.Zero;
             v.ScaleAt(v.Center, 1);
         }, border: false);
-        var legend = screen.GetNode<Label>("MapLegend/LegendItems/EliteLegendItem/MegaLabel");
-        reset.AddThemeFontOverride("font", legend.GetThemeFont("font"));
         reset.TooltipText = "恢复 100% 并居中 · 滚轮缩放，左键或中键拖动平移";
         var cursor = v.Cursor = new Control { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
         hud.AddChild(cursor);
@@ -196,7 +194,11 @@ public static partial class Panel
         {
             v.Focus = focus;
             if (map.Plan.Cells.Count > 0) Draw(screen);
-            else v.Paper.QueueRedraw();
+            else
+            {
+                v.Paper.QueueRedraw();
+                RefreshSummary(s, map);
+            }
         }
         void Cursor()
         {
@@ -305,8 +307,14 @@ public static partial class Panel
         {
             var local = (pos - v.Paper.Position) / v.Zoom;
             int cell = Enumerable.Range(0, 121).MinBy(i => v.Paper.GetChild<Button>(i).GetRect().GetCenter().DistanceSquaredTo(local));
-            if (v.Paper.GetChild<Button>(cell).GetRect().GetCenter().DistanceTo(local) < v.Unit * .69f &&
-                map.Plan.Drag(cell, map.Flying ? Boots(s)?.DisplayAmount ?? 0 : 0, mouse.ShiftPressed, s.Players.Min(p => p.Gold)))
+            bool hit = v.Paper.GetChild<Button>(cell).GetRect().GetCenter().DistanceTo(local) < v.Unit * .69f;
+            if (hit && mouse is InputEventMouseButton { ShiftPressed: true } && map.Plan.IsTransferExit(cell))
+            {
+                v.Cancel();
+                if (map.Plan.SwitchFare(cell)) Draw(screen);
+                else hud.GetNode<Label>("RouteSummary").Text = "剩余步数不足，请先缩短路线再切换为步数传送";
+            }
+            else if (hit && map.Plan.Drag(cell, map.Flying ? Boots(s)?.DisplayAmount ?? 0 : 0, mouse.ShiftPressed))
             {
                 SharePlan(s, map);
                 Draw(screen);

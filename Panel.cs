@@ -482,6 +482,20 @@ public static class Panel
             Trace(Board.Center, b.Path, new Color("583522"));
             Trace(b.Position, map.Plan.Cells, new Color("005950"));
         };
+        // Number actual visits and planned visits separately. A transfer keeps its entrance number.
+        var badges = new int[b.Rooms.Length];
+        void NumberRoute(List<int> cells, int from)
+        {
+            int number = 0;
+            foreach (int to in cells)
+            {
+                badges[to] = b.Links.TryGetValue(from, out int exit) && exit == to
+                    ? badges[from] : ++number;
+                from = to;
+            }
+        }
+        NumberRoute(b.Path, Board.Center);
+        NumberRoute(map.Plan.Cells, b.Position);
         for (int i = 0; i < 121; i++)
         {
             int cell = i;
@@ -646,8 +660,7 @@ public static class Panel
                 }
             }
             if (current && !start) btn.TooltipText = shown ? $"当前位置 · {btn.TooltipText}" : "当前位置";
-            if (visit >= 0) Badge(btn, (visit + 1).ToString(), false);
-            else if (step >= 0) Badge(btn, (step + 1).ToString(), false);
+            if (badges[i] > 0) Badge(btn, badges[i].ToString(), false);
             if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
             else if (active && i == b.GoldExit) Badge(btn, "传", true);
             else if (active && choices[i] == 2) Badge(btn, "-2", true);

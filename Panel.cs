@@ -486,19 +486,20 @@ public static class Panel
         {
             int cell = i;
             var kind = b.Rooms[i];
-            bool visited = b.Path.Contains(i) || i == Board.Center;
-            bool shown = Revealed(i) && !visited;
+            int visit = b.Path.IndexOf(i);
+            bool current = !atEnd && i == b.Position;
+            bool past = visit >= 0 && !current;
+            bool shown = i != Board.Center && Revealed(i);
             bool flight = choices.ContainsKey(i) && !moves.ContainsKey(i) && !start;
             bool active = start ? i == Board.Center && choices.ContainsKey(i) : (choices.ContainsKey(i) && (!flight || map.Flying) || gateAvailable && i == b.GoldExit);
             string color = active ? "ffdb7330" : "00000000";
-            string label = "";
-            if (visited) { label = i == Board.Center ? "" : (b.Path.IndexOf(i) + 1).ToString(); color = "58352224"; }
-            if (!atEnd && i == b.Position) { label = ""; color = "ffdb7333"; }
+            if (past) color = "58352224";
+            if (current) color = "ffdb7333";
             if (rescue && i == Board.Center && i != b.Position) color = "00897665";
             if (active && flight) color = "5d408a88";
             int step = map.Plan.Cells.IndexOf(i);
             if (step >= 0) color = "00897665";
-            var btn = Add(label, Center(i) - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
+            var btn = Add("", Center(i) - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
             if (!active && !shown && i != b.Position) btn.MouseFilter = Control.MouseFilterEnum.Ignore;
             if (i == Board.Center && (start || i != b.Position))
             {
@@ -506,24 +507,24 @@ public static class Panel
                 btn.TooltipText = start ? "进入起始房" : rescue ? "起点 · 可从未访问的邻格继续" : "起点";
                 btn.Draw += () => DrawCompass(btn, start || rescue);
             }
-            else if (!atEnd && i == b.Position)
+            else if (current)
             {
-                btn.TooltipText = "当前位置";
-                btn.Draw += () =>
+                var ring = new Control
                 {
-                    var c = btn.Size / 2;
-                    float r = c.X * .78f;
-                    btn.DrawCircle(c, r, new Color("ffe69a88"));
-                    btn.DrawArc(c, r, -.4f, 6.6f, 48, new Color("79271a"), 3, true);
-                    btn.DrawArc(c + new Vector2(2, -2), r * .94f, 2, 6, 36, new Color("79271a"), 2, true);
-                    var diamond = new[] { Vector2.Up, Vector2.Right * .64f, Vector2.Down, Vector2.Left * .64f };
-                    btn.DrawColoredPolygon(diamond.Select(v => c + v * r * .73f).ToArray(), new Color("562319"));
-                    btn.DrawCircle(c, r * .21f, new Color("ffdc86"));
+                    Name = "CurrentRing", Size = btn.Size, PivotOffset = btn.Size / 2,
+                    MouseFilter = Control.MouseFilterEnum.Ignore
                 };
-                btn.PivotOffset = btn.Size / 2;
-                var pulse = btn.CreateTween().SetLoops().SetTrans(Tween.TransitionType.Sine);
-                pulse.TweenProperty(btn, "scale", Vector2.One * 1.06f, .85);
-                pulse.TweenProperty(btn, "scale", Vector2.One, .85);
+                btn.AddChild(ring);
+                ring.Draw += () =>
+                {
+                    var c = ring.Size / 2;
+                    float r = c.X * .88f;
+                    ring.DrawArc(c, r, 0, Mathf.Tau, 64, new Color("79271a"), 6, true);
+                    ring.DrawArc(c, r, 0, Mathf.Tau, 64, new Color("ffdc86"), 3, true);
+                };
+                var pulse = ring.CreateTween().SetLoops().SetTrans(Tween.TransitionType.Sine);
+                pulse.TweenProperty(ring, "scale", Vector2.One * 1.06f, .85);
+                pulse.TweenProperty(ring, "scale", Vector2.One, .85);
             }
             if (active && kind != Kind.Gate)
             {
@@ -547,6 +548,7 @@ public static class Panel
                     btn.Text = a ? "A" : "B";
                     btn.AddThemeFontSizeOverride("font_size", (int)(unit * .22f));
                     var ink = a ? GateA : GateB;
+                    if (past) ink.A = .62f;
                     btn.AddThemeColorOverride("font_disabled_color", ink);
                     btn.Draw += () => DrawGate(btn, ink);
                     var key = legend.GetNode<Button>("GateLegend");
@@ -598,7 +600,8 @@ public static class Panel
                         Texture = texture,
                         MouseFilter = Control.MouseFilterEnum.Ignore
                     };
-                    if (!b.Visible(i) && beads && b.Scouted(i))
+                    if (past) icon.SelfModulate = new Color(1, 1, 1, .62f);
+                    else if (!b.Visible(i) && beads && b.Scouted(i))
                     {
                         icon.SelfModulate = new Color(1, 1, 1, .62f);
                         btn.TooltipText += "（佛珠侦察）";
@@ -642,7 +645,9 @@ public static class Panel
                     icon.SetAnchorAndOffset(Side.Top, .16f, 0);
                 }
             }
-            if (step >= 0) Badge(btn, (step + 1).ToString(), false);
+            if (current && !start) btn.TooltipText = shown ? $"当前位置 · {btn.TooltipText}" : "当前位置";
+            if (visit >= 0) Badge(btn, (visit + 1).ToString(), false);
+            else if (step >= 0) Badge(btn, (step + 1).ToString(), false);
             if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
             else if (active && i == b.GoldExit) Badge(btn, "传", true);
             else if (active && choices[i] == 2) Badge(btn, "-2", true);

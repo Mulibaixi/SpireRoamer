@@ -12,10 +12,11 @@ namespace SpireRoamer;
 [HarmonyPatch]
 static class MapItems
 {
-    internal static bool Golden(RunState s) => s.Map is GoldenPathActMap or SavedActMap && Mod.Standard(s) &&
+    internal static bool Golden(RunState s) => s.Map is GoldenPathActMap or SavedActMap && Mod.Standard(s) && HasCompass(s);
+    internal static bool HasCompass(RunState s) =>
         s.Players.SelectMany(p => p.Relics).OfType<GoldenCompass>().Any(g => g.GoldenPathAct == s.CurrentActIndex);
 
-    static bool Active => Mod.State is { } s && (s.Map is RealmMap || Golden(s));
+    static bool Active => Mod.State is { } s && MapMode.Current && (s.Map is RealmMap || Golden(s));
 
     const int Marks = 10;
 
@@ -41,7 +42,7 @@ static class MapItems
     [HarmonyPrefix, HarmonyPatch(typeof(SpoilsMap), nameof(SpoilsMap.ModifyGeneratedMap))]
     static bool KeepLayout(IRunState runState, ActMap map, ref ActMap __result)
     {
-        if (runState is not RunState s || !Mod.Standard(s)) return true;
+        if (runState is not RunState s || !Mod.Standard(s) || !MapMode.Current) return true;
         __result = map;
         return false;
     }
@@ -84,8 +85,8 @@ static class MapItems
                 ? "在第二幕首次打开宝箱时，额外获得[blue]{Gold}[/blue]金币，并从牌组中移除此牌。"
                 : "The first chest you open in Act 2 grants [blue]{Gold}[/blue] extra Gold. Remove this card from your Deck then.",
             "GOLDEN_COMPASS.description" or "GOLDEN_COMPASS.eventDescription" => zh
-                ? "本幕改走一条固定的黄金路线。所有问号房均为事件，下一幕恢复漫游。"
-                : "Follow a single golden path this act. All ? rooms are events. Resume roaming next act.",
+                ? "本幕改走一条固定的黄金路线。所有问号房均为事件。"
+                : "Follow a single golden path this act. All ? rooms are events.",
             _ => null
         };
         if (text != null && Active) __result = text;

@@ -83,7 +83,7 @@ public static class Mod
     static void Replace(RunState __instance, ref ActMap __0)
     {
         var s = __instance;
-        if (__0 is RealmMap or NullActMap || !Standard(s)) return;
+        if (__0 is RealmMap or NullActMap || !Standard(s) || !MapMode.Current) return;
         if (__0 is GoldenPathActMap golden)
         {
             // Keep the visited ancient's address so pending location messages and votes stay valid.

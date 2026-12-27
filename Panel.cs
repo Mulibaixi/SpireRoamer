@@ -109,7 +109,7 @@ public static partial class Panel
         {
             if (b.GoldExit >= 0 && s.Players.All(p => p.Gold >= Board.Fare)) choices[GoldGate] = 0;
             if (choices.Count == 0) choices[Camp] = 0;
-            if (Boots(s) != null) foreach (int i in b.Flights()) choices[i] = 1;
+            if (Boots(s) != null) foreach (int i in b.Flights()) choices[i] = b.Cost(i);
         }
         if (NMapScreen.Instance is not { IsOpen: true, IsTravelEnabled: true } ||
            map.Pending || map.Locked)
@@ -243,8 +243,9 @@ public static partial class Panel
     [HarmonyPriority(Priority.Last)]
     static void Show(NMapScreen __instance)
     {
-        if (Mod.State?.Map is RealmMap)
+        if (Mod.State?.Map is RealmMap realm)
         {
+            if (realm.Board.Hard && !MapMode.ReadRules && realm.RulesPage == 0) realm.RulesPage = 1;
             var ui = NRun.Instance!.GlobalUi;
             ui.TopBar.AnimShow();
             ui.RelicInventory.ShowImmediately();
@@ -680,10 +681,35 @@ public static partial class Panel
                     if (dim) number.Modulate = new Color(1,1,1,.25f);
                 }
             }
-            if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
+            if (b.Hard && step >= 0)
+            {
+                int after = map.Plan.Remaining[step];
+                int before = step == 0 ? b.Left : map.Plan.Remaining[step - 1];
+                bool danger = before > 10 && after <= 10;
+                bool enhanced = after <= 10 && shown && kind is Kind.Battle or Kind.Elite;
+                if (before <= 0 || after < 0 || danger || enhanced)
+                {
+                    string marker = before <= 0 || after < 0 ? "超支" : danger ? "危险" : "强化";
+                    var tag = Badge(btn, marker, false);
+                    tag.Position = new(0, btn.Size.Y * .68f);
+                    tag.AddThemeFontSizeOverride("font_size", (int)(unit * .23f));
+                    tag.AddThemeColorOverride("font_color", new Color("ff957c"));
+                    btn.TooltipText += danger ? " · 危险阶段开始" : "";
+                    if (enhanced) btn.TooltipText += " · 预计强化";
+                }
+            }
+            if (b.Hard && shown && kind == Kind.Chest)
+                btn.TooltipText += " · 进入宝箱需要 2 步";
+            else if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
             else if (active && i == b.GoldExit) Badge(btn, "传", true);
             else if (active && choices[i] == 2) Badge(btn, "-2", true);
-            else if (shown && b.Hidden.Contains(i)) Badge(btn, "*", true);
+            if (shown && b.Hidden.Contains(i))
+            {
+                var star = Badge(btn, "*", true);
+                if (b.Hard && kind is Kind.Chest or Kind.Elite) star.Position = new(btn.Size.X * .68f, 0);
+            }
+            if (b.Hard && shown && beads && b.InSight(i) && kind is Kind.Battle or Kind.Elite)
+                Scout(btn, map, i);
         }
         // The final rooms sit on a separate slip tucked under the square sheet.
         var exits = new Dictionary<int, Button>();
@@ -707,13 +733,18 @@ public static partial class Panel
             legend.Position = oldPosition;
             legend.Scale = oldScale;
         };
+        bool warning = b.Hard && b.Left == 11 && !atEnd;
+        if (warning || b.Danger) FlameBorder(bg, new Rect2(origin, new Vector2(side, paperHeight)), upper, lower, b.Danger);
         var slip = new Control
         {
             Position = firstBoss - new Vector2(2.9f, 1.7f) * radius,
             Size = new Vector2(4.7f, twice ? 9.25f : 6.35f) * radius,
             MouseFilter = Control.MouseFilterEnum.Ignore, ShowBehindParent = true
         };
+        slip.Name = "BossPaper";
         bg.AddChild(slip);
+        if (warning || b.Danger)
+            FlameBorder(slip, new Rect2(Vector2.Zero, slip.Size), upper, lower, b.Danger, .36f);
         slip.Draw += () =>
         {
             foreach (var tex in new[] { upper, lower })
@@ -822,7 +853,8 @@ public static partial class Panel
         view.Attach(bg, unit, location, atEnd ? exits[location].GetRect().GetCenter() : Center(b.Position));
         AddTools(hud, s, map, screen, Add);
         var actions = new List<(string text, string color, Action? run)>();
-        actions.Add(($"剩余 {b.Left} 步", "213346", null));
+        string stepLabel = b.Danger ? $"危险阶段 · {b.Left} 步" : warning ? "危险将至 · 11 步" : $"剩余 {b.Left} 步";
+        actions.Add((stepLabel, b.Danger ? "53191a" : warning ? "593719" : "213346", null));
         // Keep planning controls where the native drawing tools normally sit.
         int planned = map.Plan.Cells.Count;
         float toolWidth = Math.Min(108, (left - 48) / 3.4f);
@@ -855,7 +887,7 @@ public static partial class Panel
             {
                 string name = route == map.Routes[0] ? "A" : "B";
                 bool selected = route == map.Plan;
-                string title = route.Cells.Count > 0 ? $"{name} 余 {route.Preview.Left} 步" :
+                string title = route.OverBudget ? $"{name} 超出预算" : route.Cells.Count > 0 ? $"{name} 余 {route.Preview.Left} 步" :
                     selected ? $"{name} 待规划" : $"复制到 {name}";
                 actions.Add((title, selected ? "145650" : "273641", selected ? null : () =>
                 {
@@ -877,6 +909,11 @@ public static partial class Panel
             var a = actions[j];
             var button = Add(a.text, new((bg.Size.X - width * actions.Count) / 2 + j * width + 4, bg.Size.Y - 91), new(width - 8, 45), a.color, a.run);
             if (width < 150) button.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)((width - 22) / 5)));
+            if (j == 0 && (warning || b.Danger))
+            {
+                button.AddThemeColorOverride("font_disabled_color", new Color(warning ? "ffcf78" : "ff9084"));
+                button.AddThemeFontSizeOverride("font_size", Math.Min(21, (int)((width - 16) / 8)));
+            }
             if (comparing && j is 1 or 2)
             {
                 var route = map.Routes[j - 1];
@@ -894,7 +931,7 @@ public static partial class Panel
                     : (route == map.Plan ? $"当前方案 {name}" : $"点击切换到方案 {name}") + "\n" + RouteText(s, map, route);
             }
             if (a.text.Contains("飞鞋") || a.text == "取消飞行")
-                button.TooltipText = "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
+                button.TooltipText = b.Hard ? "沿已走路线免费折返。消耗 1 次飞鞋和目标房间的步数（宝箱 2 步，其余 1 步）。" : "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
         }
         if (s.Players.Count > 1)
         {
@@ -922,6 +959,12 @@ public static partial class Panel
         hud.AddChild(rules);
         RefreshSummary(s, map);
 
+        if (b.Hard)
+        {
+            Add("困难规则", new(28, toolY - 106), new(134, 44), "713528",
+                () => { map.RulesPage = 1; Draw(screen); }, border: false).Name = "HardRules";
+            if (map.RulesPage != 0) Rules(hud, map, screen);
+        }
         if (map.GateEvent && gateAvailable)
         {
             var shade = new ColorRect { Size = bg.Size, Color = new Color("100d0ac9"), Name = "GateEvent" };

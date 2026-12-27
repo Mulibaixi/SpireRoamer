@@ -179,7 +179,7 @@ public static partial class Panel
         if (!screen.IsOpen || inputEvent is not InputEventMouse mouse || Mod.State is not { Map: RealmMap map } s ||
             screen.GetNodeOrNull<Control>(Id) is not { } hud) return true;
         var v = map.View;
-        if (map.GateEvent || MegaCrit.Sts2.Core.Nodes.Screens.Capstones.NCapstoneContainer.Instance?.InUse == true ||
+        if (map.RulesPage != 0 || map.GateEvent || MegaCrit.Sts2.Core.Nodes.Screens.Capstones.NCapstoneContainer.Instance?.InUse == true ||
             MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer.Instance?.OpenModal != null)
         {
             v.Cancel();

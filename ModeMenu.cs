@@ -83,13 +83,22 @@ static class ModeMenu
             line.AddThemeFontSizeOverride("font_size", 25);
             return line;
         }
-        var current = Line("Current", 136);
-        var pending = Line("Pending", 188);
-        var hint = Line("Hint", 433);
+        var current = Line("Current", 110);
+        var pending = Line("Pending", 152);
+        var hint = Line("Hint", 449);
         hint.AddThemeFontSizeOverride("font_size", 21);
         string Mode(bool enabled) => enabled ? T("漫游地图", "Roaming") : T("原版地图", "Original");
+        var difficulty = Line("Difficulty", 336);
+        var toggle = MakeButton(green, "Hard", "", 232, () => MapMode.ChooseHard(!MapMode.NextHard));
+        panel.AddChild(toggle);
+        toggle.Position = new(170, 385);
+        if (MapMode.Locked) toggle.Disable();
         void Refresh()
         {
+            string Level(bool hard) => hard ? T("困难", "Hard") : T("普通", "Normal");
+            difficulty.SetTextAutoSize(MapMode.InRun ? T("本局难度：", "Current difficulty: ") + Level(MapMode.Hard) : T("困难模式", "Hard mode"));
+            toggle.GetNode<MegaLabel>("Label").SetTextAutoSize(MapMode.Locked ? T("由房主决定", "Host decides") :
+                T("下局难度：", "Next run: ") + Level(MapMode.NextHard));
             current.SetTextAutoSize(T("当前模式：", "Current: ") + Mode(MapMode.Current));
             bool act = MapMode.HasNextAct && MapMode.Next != MapMode.Current;
             string change = act ? Mode(MapMode.Next) + T("（下一幕）", " (next act)") :
@@ -97,7 +106,7 @@ static class ModeMenu
             pending.SetTextAutoSize(T("待生效模式：", "Pending: ") + change);
             hint.SetTextAutoSize(MapMode.Locked ? T("地图模式由房主决定", "The host controls map mode") :
                 MapMode.HasNextAct ? T("当前幕的地图保持不变", "This act's map stays unchanged") :
-                T("两种时间选项均于下一局生效", "Both timings apply next run"));
+                T("地图与难度均于下一局生效", "Both timings apply next run"));
         }
         Refresh();
         MapMode.Changed += Refresh;
@@ -110,7 +119,7 @@ static class ModeMenu
             var button = MakeButton(enabled ? green : template, (enabled ? "Enable" : "Disable") + (act ? "Act" : "Run"), text, 232,
                 () => MapMode.Choose(enabled, act));
             panel.AddChild(button);
-            button.Position = new(enabled ? 46 : 295, act ? 266 : 352);
+            button.Position = new(enabled ? 46 : 295, act ? 200 : 268);
             if (MapMode.Locked) { button.Disable(); button.Modulate = Colors.White * .55f; }
         }
     }

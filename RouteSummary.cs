@@ -46,9 +46,20 @@ public static partial class Panel
         if (rooms.Length > 0) parts.Add(rooms);
         if (fare > budget) parts.Add((s.Players.Count > 1 ? "队内最多还差 " : "还差 ") + $"{fare - budget} 金币");
 
+        if (b.Hard)
+        {
+            if (route.OverBudget) parts.Insert(0, "超出预算");
+            if (route.Cells.Any(i => !Known(map, HasBeads(s), i))) parts.Add("未探明房间按 1 步估算");
+            int danger = route.Remaining.FindIndex(left => left <= 10);
+            if (danger >= 0)
+            {
+                int battles = route.Cells.Skip(danger).Count(i => Known(map, HasBeads(s), i) && b.Rooms[i] is Kind.Battle or Kind.Elite);
+                parts.Add((b.Danger ? "危险阶段" : $"第 {danger + 1} 次移动进入危险阶段") + $" · 已知强化 {battles} 场");
+            }
+        }
         if (end.Left > 0)
         {
-            bool walk = end.Choices().ContainsValue(1);
+            bool walk = end.Choices().Keys.Any(i => Board.Near(end.Position).Contains(i));
             bool goldGate = end.GoldExit >= 0;
             if (!walk)
             {

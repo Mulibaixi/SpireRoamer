@@ -13,7 +13,7 @@ namespace SpireRoamer;
 public struct RoamerModeMessage : INetMessage
 {
     public int Act;
-    public bool Current, Next, Default;
+    public bool Current, Next, Default, Hard;
     public bool ShouldBroadcast => false;
     public bool ShouldBuffer => false;
     public NetTransferMode Mode => NetTransferMode.Reliable;
@@ -24,6 +24,7 @@ public struct RoamerModeMessage : INetMessage
         w.WriteBool(Current);
         w.WriteBool(Next);
         w.WriteBool(Default);
+        w.WriteBool(Hard);
     }
     public void Deserialize(PacketReader r)
     {
@@ -31,6 +32,7 @@ public struct RoamerModeMessage : INetMessage
         Current = r.ReadBool();
         Next = r.ReadBool();
         Default = r.ReadBool();
+        Hard = r.ReadBool();
     }
 }
 
@@ -59,7 +61,41 @@ static class MapMode
     static string slot = "";
     static string run = "";
     static RunManager Manager => RunManager.Instance;
-    static bool InRun => Mod.State is {} s && Mod.SupportsMap(s);
+    internal static bool InRun => Mod.State is {} s && Mod.SupportsMap(s);
+    internal static bool Hard => InRun && mode.Hard;
+    internal static bool NextHard => Settings.GetValue("map", "hard", false).AsBool();
+    internal static bool ReadRules => Settings.GetValue("map", "read_rules", false).AsBool();
+    internal static void MarkRead()
+    {
+        Settings.SetValue("map", "read_rules", true);
+        Settings.Save(Path);
+    }
+    internal static void ChooseHard(bool hard)
+    {
+        if (Locked) return;
+        Settings.SetValue("map", "hard", hard);
+        Settings.Save(Path);
+        Changed?.Invoke();
+    }
+
+    // Use the same run identity as map settings, independently of the current act or map type.
+    [HarmonyPostfix, HarmonyPatch(typeof(RunManager), "InitializeNewRun")]
+    static void SaveDifficulty()
+    {
+        if (!InRun || Locked) return;
+        mode.Hard = NextHard;
+        if (mode.Hard) Settings.SetValue("difficulty", run, true);
+        else if (Settings.HasSectionKey("difficulty", run)) Settings.EraseSectionKey("difficulty", run);
+        else return;
+        Settings.Save(Path);
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(RunManager), "InitializeSavedRun")]
+    static void LoadDifficulty()
+    {
+        if (InRun && !Locked) mode.Hard = Settings.GetValue("difficulty", run, false).AsBool();
+    }
+
     internal static bool Locked => InRun && Manager.NetService.Type is NetGameType.Client or NetGameType.Replay;
     internal static bool Current => InRun ? mode.Current : Preference;
     internal static bool Next => InRun ? mode.Next : Preference;

@@ -65,12 +65,18 @@ static class MapItems
             "LEGEND_UNKNOWN.hoverTip.description" when Mod.State?.Map is RealmMap => zh
                 ? "问号代表事件。空心圈表示尚未探明的房间，实心点表示空房。"
                 : "A question mark means an event. Hollow circles are unexplored rooms, solid dots are empty rooms.",
+            "WINGED_BOOTS.description" or "WINGED_BOOTS.eventDescription" when Mod.State?.Map is RealmMap { Board.Hard: true } => zh
+                ? "剩余[blue]{Rooms}[/blue]次飞行。沿已走路线免费折返，进入相邻新房间需 1 步，宝箱需 2 步。"
+                : "[blue]{Rooms}[/blue] flights left. Backtrack for free, then spend 1 step to enter an adjacent new room (2 for treasure).",
             "WINGED_BOOTS.description" or "WINGED_BOOTS.eventDescription" => zh
                 ? "剩余[blue]{Rooms}[/blue]次飞行。沿已走路线免费折返，再花费[blue]1[/blue]步进入相邻的未探索房间。"
                 : "[blue]{Rooms}[/blue] flights left. Backtrack along your route for free, then spend 1 step to enter an adjacent unexplored room.",
             "FUR_COAT.description" or "FUR_COAT.eventDescription" when Mod.State?.Map is RealmMap => zh
                 ? $"本幕标记[blue]{Marks}[/blue]处战斗。标记战斗中的敌人以[blue]1[/blue]点生命值登场。"
                 : $"Mark [blue]{Marks}[/blue] combats this act. Enemies in marked combats enter with [blue]1[/blue] HP.",
+            "JUZU_BRACELET.description" when Mod.State?.Map is RealmMap { Board.Hard: true } => zh
+                ? "侦察两步内的普通战斗、已发现的精英战斗及其强化效果。侦察结果保留至幕末。"
+                : "Reveal normal fights within 2 steps and scout potential buffs of known normal and elite fights in range for this act.",
             "JUZU_BRACELET.description" => zh
                 ? "在漫游地图上，提前发现两步以内的普通战斗。"
                 : "On roaming maps, reveal normal combats within 2 steps.",

@@ -13,6 +13,9 @@ namespace SpireRoamer;
 public sealed class RealmMap : ActMap
 {
     public readonly Board Board;
+    internal readonly string Seed;
+    internal readonly int Act;
+    internal int RulesPage;
     public Route Plan;
     internal readonly Route[] Routes;
 
@@ -46,9 +49,11 @@ public sealed class RealmMap : ActMap
     public override MapPoint? SecondBossMapPoint { get; }
     protected override MapPoint?[,] Grid { get; } = new MapPoint?[11, 12];
     public MapPoint Cell(int i) => Grid[i % 11, i / 11 + 1]!;
-    public RealmMap(string seed, bool doubleBoss = false, int act = 1)
+    public RealmMap(string seed, bool doubleBoss = false, int act = 1, bool hard = false)
     {
-        Board = new Board(seed, act);
+        Board = new Board(seed, act, hard);
+        Seed = seed;
+        Act = act;
         if (doubleBoss)
         {
             SecondBossMapPoint = new MapPoint(5, 13) { PointType = MapPointType.Boss };
@@ -117,7 +122,7 @@ public static class Mod
         }
         if (__0 is SavedActMap && (__0.GetColumnCount() != 11 || __0.GetRowCount() != 12)) return;
         var seed = s.CurrentActIndex == 0 ? s.Rng.StringSeed : $"{s.Rng.StringSeed}/act/{s.CurrentActIndex + 1}";
-        var map = new RealmMap(seed, __0.SecondBossMapPoint != null, s.CurrentActIndex + 1);
+        var map = new RealmMap(seed, __0.SecondBossMapPoint != null, s.CurrentActIndex + 1, MapMode.Hard);
         map.StartingMapPoint.PointType = __0.StartingMapPoint.PointType;
         foreach (var c in s.VisitedMapCoords)
         {

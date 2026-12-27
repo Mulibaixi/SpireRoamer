@@ -25,8 +25,13 @@ public sealed class Board
         if (i % 11 != 0) yield return i - 1;
         if (i % 11 != 10) yield return i + 1;
     }
-    public Board(string seed, int act = 1)
+    public bool Hard { get; }
+    public bool Danger => Hard && Left <= 10;
+    Board? knowledge;
+
+    public Board(string seed, int act = 1, bool hard = false)
     {
+        Hard = hard;
         int hash = 17;
         foreach (char c in seed) hash = unchecked(hash * 31 + c);
         var random = new Random(hash);
@@ -78,7 +83,7 @@ public sealed class Board
         foreach (int q in Shuffle(zones).Take(elites - hiddenElite - 4)) { elite[q]++; count[q]++; }
         for (int n = 0; n < rests - hiddenRest; n++)
         {
-            bool pair = n < elites - hiddenElite;
+            bool pair = !hard && n < elites - hiddenElite;
             int q = Shuffle(zones).Where(q => camp[q] < (pair ? elite[q] : 2)).MinBy(q => count[q]);
             camp[q]++; count[q]++;
         }
@@ -88,18 +93,19 @@ public sealed class Board
             bool Site(int i) => free[q].Contains(i) && Separate(i, Kind.Rest);
             for (int j = 0; j < elite[q]; j++)
             {
-                bool pair = j < camp[q];
+                bool pair = !hard && j < camp[q];
                 int e = Put(q, Kind.Elite, i => Outer(i) && Separate(i, Kind.Elite) && (!pair || Near(i).Any(Site)));
                 if (pair) Put(q, Kind.Rest, i => Near(e).Contains(i) && Site(i));
             }
-            for (int j = elite[q]; j < camp[q]; j++) Put(q, Kind.Rest, Site);
+            for (int j = hard ? 0 : elite[q]; j < camp[q]; j++) Put(q, Kind.Rest, Site);
         }
         void Public(Kind kind, int total, int[] used, int limit)
         {
             for (int j = 0; j < total; j++)
             {
                 int q = Shuffle(zones).First(q => used[q] < limit && count[q] < count.Min() + 3);
-                Put(q, kind, kind == Kind.Chest ? i => Outer(i) && Separate(i, kind) : null);
+                Put(q, kind, kind == Kind.Chest ? i => Outer(i) && Separate(i, kind) &&
+                    (!hard || !Near(i).SelectMany(Near).Any(a => Rooms[a] == kind && Math.Abs(a % 11 - i % 11) == 1)) : null);
                 used[q]++; count[q]++;
             }
         }
@@ -109,6 +115,7 @@ public sealed class Board
         {
             for (int j = 0; j < total; j++)
             {
+                if (hard && random.Next(10) >= (kind is Kind.Elite or Kind.Shop ? 6 : 4)) continue;
                 int q = Shuffle(zones).First(q => used[q] < limit);
                 Hidden.Add(Put(q, kind, kind is Kind.Elite or Kind.Chest ? Outer : null));
                 used[q]++;
@@ -128,31 +135,45 @@ public sealed class Board
         Near(i).Any(a => a == Center || Path.Contains(a));
 
     // Reconstruct explored sight from the actual path, including after reload.
-    public bool Scouted(int i) => Rooms[i] == Kind.Battle &&
+    public bool Scouted(int i) => Rooms[i] == Kind.Battle && InSight(i);
+    public bool InSight(int i) =>
         (Distance(Center, i) <= 2 || Path.Any(a => Distance(a, i) <= 2));
 
     static int Distance(int a, int b) => Math.Abs(a % 11 - b % 11) + Math.Abs(a / 11 - b / 11);
 
-    public Dictionary<int, int> Choices()
+    public int Cost(int i) => Hard && Rooms[i] == Kind.Chest && (knowledge == null || knowledge.Visible(i)) ? 2 : 1;
+    internal bool IsRescue(int i) => Near(Center).Contains(i) && !Near(Position).Contains(i) && Cost(i) == 1;
+
+    public Dictionary<int, int> Choices() => Choices(Left);
+
+    Dictionary<int, int> Choices(int budget)
     {
         Dictionary<int, int> moves = [];
-        if (Left == 0) return moves;
-        foreach (int i in Near(Position)) if (i != Center && !Path.Contains(i)) moves[i] = 1;
-        if (Left >= 2 && Links.TryGetValue(Position, out int dest) && !Path.Contains(dest)) moves[dest] = 2;
-        if (moves.Count == 0 && !Rescued && Left >= 2)
+        if (budget <= 0) return moves;
+        foreach (int i in Near(Position)) if (i != Center && !Path.Contains(i) && Cost(i) <= budget) moves[i] = Cost(i);
+        if (budget >= 2 && Links.TryGetValue(Position, out int dest) && !Path.Contains(dest)) moves[dest] = 2;
+        if (moves.Count == 0 && !Rescued && budget >= 2)
             foreach (int i in Near(Center)) if (!Path.Contains(i)) moves[i] = 2;
         return moves;
     }
     public HashSet<int> Flights()
     {
         // Backtrack for free along the explored route, then take one new edge.
-        if (Left == 0 || Path.Count == 0) return [];
+        if (Left <= 0 || Path.Count == 0) return [];
         var found = new HashSet<int>(Near(Center));
         foreach (int cell in Path) found.UnionWith(Near(cell));
         found.Remove(Center);
         found.ExceptWith(Path);
         found.ExceptWith(Choices().Keys);
+        if (Hard && Left == 1) found.RemoveWhere(i => Cost(i) > Left);
         return found;
+    }
+
+    internal Board Draft()
+    {
+        var draft = Copy();
+        draft.knowledge = this;
+        return draft;
     }
 
     public Board Copy()
@@ -168,17 +189,21 @@ public sealed class Board
     public void Move(int i, bool fly = false, bool pay = false)
     {
         if (pay && (i < 0 || GoldExit != i)) throw new InvalidOperationException("Invalid paid gate");
-        int cost = pay ? 0 : fly && Flights().Contains(i) ? 1 : Choices()[i];
+        int cost = pay ? 0 : fly && Flights().Contains(i) ? Cost(i) : Choices()[i];
         Apply(i, cost);
     }
 
-    // Historical flights may have crossed unexplored cells. Restore the recorded cost only.
-    internal void RestoreMove(int i, bool paid) =>
-        Apply(i, paid ? 0 : Choices().GetValueOrDefault(i, 1));
+    // Replay the whole draft even when a newly revealed chest puts its tail over budget.
+    internal bool RestoreMove(int i, bool paid)
+    {
+        bool flight = !Choices(Math.Max(2, Left)).TryGetValue(i, out int cost);
+        Apply(i, paid ? 0 : flight ? Cost(i) : cost);
+        return flight && !paid;
+    }
 
     void Apply(int i, int cost)
     {
-        if (cost == 2 && !Links.ContainsKey(i)) Rescued = true;
+        if (cost == 2 && IsRescue(i)) Rescued = true;
         Left -= cost;
         Path.Add(i);
     }
@@ -187,21 +212,23 @@ public sealed class Board
 public sealed class Route(Board board)
 {
     public List<int> Cells { get; } = [];
-    public Board Preview { get; private set; } = board.Copy();
+    public Board Preview { get; private set; } = board.Draft();
     public HashSet<int> Paid { get; } = [];
+    public List<int> Remaining { get; } = [];
+    public bool OverBudget => Preview.Left < 0 || Cells.Count > 0 && Paid.Contains(Cells[^1]) && Preview.Left == 0;
     public int Used { get; private set; }
-    public bool AtRescue => Preview.Choices().Any(pair => pair.Value == 2 && !Preview.Links.ContainsKey(pair.Key));
+    public bool AtRescue => Preview.Choices().Any(pair => pair.Value == 2 && Preview.IsRescue(pair.Key));
     public void Reset(int count = 0)
     {
         Cells.RemoveRange(count, Cells.Count - count);
         Paid.IntersectWith(Cells);
-        Preview = board.Copy();
+        Preview = board.Draft();
         Used = 0;
+        Remaining.Clear();
         foreach (int i in Cells)
         {
-            bool fly = !Paid.Contains(i) && !Preview.Choices().ContainsKey(i);
-            Preview.Move(i, fly, Paid.Contains(i));
-            if (fly) Used++;
+            if (Preview.RestoreMove(i, Paid.Contains(i))) Used++;
+            Remaining.Add(Preview.Left);
         }
     }
     public bool IsTransferExit(int i)
@@ -235,12 +262,14 @@ public sealed class Route(Board board)
             Preview.Move(i, pay: true);
             Paid.Add(i);
             Cells.Add(i);
+            Remaining.Add(Preview.Left);
             return true;
         }
         bool fly = !moves.ContainsKey(i);
         if (fly && (Used >= boots || !Preview.Flights().Contains(i))) return false;
         Preview.Move(i, fly);
         Cells.Add(i);
+        Remaining.Add(Preview.Left);
         if (fly) Used++;
         return true;
     }

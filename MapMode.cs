@@ -59,7 +59,7 @@ static class MapMode
     static string slot = "";
     static string run = "";
     static RunManager Manager => RunManager.Instance;
-    static bool InRun => Mod.State is {} s && Mod.Standard(s);
+    static bool InRun => Mod.State is {} s && Mod.SupportsMap(s);
     internal static bool Locked => InRun && Manager.NetService.Type is NetGameType.Client or NetGameType.Replay;
     internal static bool Current => InRun ? mode.Current : Preference;
     internal static bool Next => InRun ? mode.Next : Preference;

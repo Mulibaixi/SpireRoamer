@@ -92,7 +92,7 @@ public static class Mod
     }
     internal static RunState? State => RunManager.Instance.DebugOnlyGetState();
 
-    internal static bool Standard(RunState s) => s.GameMode == GameMode.Standard && !s.IsCustomGame &&
+    internal static bool SupportsMap(RunState s) => (s.GameMode is GameMode.Standard or GameMode.Dread) && !s.IsCustomGame &&
         RunManager.Instance.NetService?.Type is NetGameType.Singleplayer or NetGameType.Host or NetGameType.Client or NetGameType.Replay;
 
     // GenerateMap passes the original map here even after the setter replaced it.
@@ -107,7 +107,7 @@ public static class Mod
     static void Replace(RunState __instance, ref ActMap __0)
     {
         var s = __instance;
-        if (__0 is RealmMap or NullActMap || !Standard(s) || !MapMode.Current) return;
+        if (__0 is RealmMap or NullActMap || !SupportsMap(s) || !MapMode.Current) return;
         if (__0 is GoldenPathActMap golden)
         {
             // Keep the visited ancient's address so pending location messages and votes stay valid.

@@ -12,7 +12,7 @@ namespace SpireRoamer;
 [HarmonyPatch]
 static class MapItems
 {
-    internal static bool Golden(RunState s) => s.Map is GoldenPathActMap or SavedActMap && Mod.Standard(s) && HasCompass(s);
+    internal static bool Golden(RunState s) => s.Map is GoldenPathActMap or SavedActMap && Mod.SupportsMap(s) && HasCompass(s);
     internal static bool HasCompass(RunState s) =>
         s.Players.SelectMany(p => p.Relics).OfType<GoldenCompass>().Any(g => g.GoldenPathAct == s.CurrentActIndex);
 
@@ -26,23 +26,11 @@ static class MapItems
         if (map is RealmMap) __instance.DynamicVars["Combats"].BaseValue = Marks;
     }
 
-    [HarmonyPostfix, HarmonyPatch(typeof(WingedBoots), nameof(WingedBoots.IsUsedUp), MethodType.Getter)]
-    static void Exhausted(WingedBoots __instance, ref bool __result)
-    {
-        if (Active) __result = __instance.TimesUsed >= 2;
-    }
-
-    [HarmonyPostfix, HarmonyPatch(typeof(WingedBoots), nameof(WingedBoots.DisplayAmount), MethodType.Getter)]
-    static void Remaining(WingedBoots __instance, ref int __result)
-    {
-        if (Active) __result = Math.Max(0, 2 - __instance.TimesUsed);
-    }
-
     // Do not construct the hourglass. This also lets Golden Compass own its native map.
     [HarmonyPrefix, HarmonyPatch(typeof(SpoilsMap), nameof(SpoilsMap.ModifyGeneratedMap))]
     static bool KeepLayout(IRunState runState, ActMap map, ref ActMap __result)
     {
-        if (runState is not RunState s || !Mod.Standard(s) || !MapMode.Current) return true;
+        if (runState is not RunState s || !Mod.SupportsMap(s) || !MapMode.Current) return true;
         __result = map;
         return false;
     }
@@ -78,8 +66,8 @@ static class MapItems
                 ? "问号代表事件。空心圈表示尚未探明的房间，实心点表示空房。"
                 : "A question mark means an event. Hollow circles are unexplored rooms, solid dots are empty rooms.",
             "WINGED_BOOTS.description" or "WINGED_BOOTS.eventDescription" => zh
-                ? "每局可飞行[blue]2[/blue]次。沿已走路线免费折返，再花费[blue]1[/blue]步进入相邻的未探索房间。"
-                : "Twice per run, backtrack along your route for free, then spend 1 step to enter an adjacent unexplored room.",
+                ? "剩余[blue]{Rooms}[/blue]次飞行。沿已走路线免费折返，再花费[blue]1[/blue]步进入相邻的未探索房间。"
+                : "[blue]{Rooms}[/blue] flights left. Backtrack along your route for free, then spend 1 step to enter an adjacent unexplored room.",
             "FUR_COAT.description" or "FUR_COAT.eventDescription" when Mod.State?.Map is RealmMap => zh
                 ? $"本幕标记[blue]{Marks}[/blue]处战斗。标记战斗中的敌人以[blue]1[/blue]点生命值登场。"
                 : $"Mark [blue]{Marks}[/blue] combats this act. Enemies in marked combats enter with [blue]1[/blue] HP.",

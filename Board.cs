@@ -104,8 +104,9 @@ public sealed class Board
             for (int j = 0; j < total; j++)
             {
                 int q = Shuffle(zones).First(q => used[q] < limit && count[q] < count.Min() + 3);
-                Put(q, kind, kind == Kind.Chest ? i => Outer(i) && Separate(i, kind) &&
-                    (!hard || !Near(i).SelectMany(Near).Any(a => Rooms[a] == kind && Math.Abs(a % 11 - i % 11) == 1)) : null);
+                bool checkDiagonals = kind == Kind.Shop || hard;
+                Put(q, kind, i => (kind != Kind.Chest || Outer(i)) && Separate(i, kind) &&
+                    (!checkDiagonals || !Near(i).SelectMany(Near).Any(a => Rooms[a] == kind && Math.Abs(a % 11 - i % 11) == 1)));
                 used[q]++; count[q]++;
             }
         }

@@ -3,7 +3,7 @@
   "name":"尖塔漫游 Spire Roamer · 地图重构 Mod",
   "author":"SpireRoamer",
   "description":"每幕 23 步，从地图中央向四方探索。支持地图热切换、标准模式多人联机、单人恐惧模式，可选困难地图。",
-  "version":"0.6.0",
+  "version":"0.6.1",
   "min_game_version":"0.115.0",
   "has_pck":false,
   "has_dll":true,

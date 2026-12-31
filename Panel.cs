@@ -131,13 +131,13 @@ public static partial class Panel
         if (s.Players.Count == 1 && i == GoldGate)
         {
             Pay(map, s);
-            Draw(screen);
+            Draw(screen, animateMove: true);
             return true;
         }
         if (s.Players.Count == 1 && i >= 0 && b.Rooms[i] is Kind.Empty or Kind.Gate)
         {
             Move(s, map, i);
-            Draw(screen);
+            Draw(screen, animateMove: true);
             return true;
         }
         var point = i switch
@@ -181,7 +181,7 @@ public static partial class Panel
         sync.OnLocationChanged(s.MapLocation);
         // Transit keeps the same native source. Reject late changes from the previous ballot.
         sync.BeforeMapGenerated();
-        if (NMapScreen.Instance is { IsOpen: true } screen) Draw(screen);
+        if (NMapScreen.Instance is { IsOpen: true } screen) Draw(screen, animateMove: true);
         __result = Task.CompletedTask;
         return false;
     }
@@ -307,7 +307,51 @@ public static partial class Panel
         item.Call(NMapLegendItem.MethodName.SetLocalizedFields, item.Name.ToString());
     }
 
-    static void Draw(NMapScreen screen)
+    // Only stamp the winning vote when native travel actually starts.
+    [HarmonyPostfix, HarmonyPatch(typeof(NNormalMapPoint), nameof(NNormalMapPoint.OnSelected))]
+    static void StampSelection(NNormalMapPoint __instance)
+    {
+        if (Mod.State?.Map is not RealmMap map ||
+            NMapScreen.Instance?.GetNodeOrNull<Control>(Id + "/Clip/Paper") is not { } paper) return;
+        var coord = __instance.Point.coord;
+        if (coord.row is < 1 or > 11 || coord == map.Camp.coord) return;
+        int cell = (coord.row - 1) * 11 + coord.col;
+        var tile = paper.GetChild<Button>(cell);
+        foreach (string state in new[] { "normal", "hover", "pressed", "disabled" })
+            tile.AddThemeStyleboxOverride(state, new StyleBoxEmpty());
+        tile.Scale = Vector2.One;
+        if (paper.GetChild<Button>(map.Board.Position).GetNodeOrNull<TextureRect>("CurrentRing") is { } previous)
+            previous.Modulate = new Color(1, 1, 1, .4f);
+        Stamp(tile, map.View.Unit, cell, false, true);
+    }
+
+    static void Stamp(Button tile, float unit, int cell, bool past, bool animate)
+    {
+        static Texture2D Frame(int n) => ResourceLoader.Load<Texture2D>(
+            $"res://images/atlases/compressed_atlas.sprites/map_circle_{n}.tres");
+        // The visible stroke fills roughly 64% of the padded atlas frame.
+        var size = Vector2.One * (unit * .75f / .64f);
+        var ring = new TextureRect
+        {
+            Name = past ? "HistoryRing" : "CurrentRing",
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Size = size, Position = (tile.Size - size) / 2, PivotOffset = size / 2,
+            Rotation = cell * 2.4f, SelfModulate = new Color("231912"),
+            Modulate = new Color(1, 1, 1, past ? .4f : 1),
+            Texture = Frame(animate ? 0 : 4)
+        };
+        tile.AddChild(ring);
+        if (!animate) return;
+        var tween = ring.CreateTween();
+        for (int frame = 1; frame <= 4; frame++)
+        {
+            var next = Frame(frame);
+            tween.TweenCallback(Callable.From(() => ring.Texture = next)).SetDelay(1.0 / 24);
+        }
+    }
+
+    static void Draw(NMapScreen screen, bool animateMove = false)
     {
         var old = screen.GetNodeOrNull<Control>(Id);
         if (old != null) { screen.RemoveChild(old); old.QueueFree(); }
@@ -402,11 +446,15 @@ public static partial class Panel
             if (text.Length > 0 && buttonFont != null) btn.AddThemeFontOverride("font", buttonFont);
             btn.AddThemeFontSizeOverride("font_size", tile ? (int)(unit * .34) : 22);
             btn.AddThemeColorOverride("font_disabled_color", new Color(tile ? "49311f" : "e2eced"));
-            StyleBoxFlat Style(string fill)
+            StyleBoxFlat Style(string fill, bool hover = false)
             {
                 var style = new StyleBoxFlat { BgColor = new Color(fill), BorderColor = new Color("ffda84") };
                 style.SetCornerRadiusAll(tile ? (int)(unit * .5f) : 6);
-                if (tile) style.BorderColor = new Color("ffdf80");
+                if (tile && click != null)
+                {
+                    style.BorderColor = new Color(hover ? "ffdf80" : "ffdf80cc");
+                    style.SetExpandMarginAll((unit * (hover ? .82f / 1.1f : .72f) - size.X) / 2);
+                }
                 if (click != null && border) style.SetBorderWidthAll(2);
                 return style;
             }
@@ -415,7 +463,7 @@ public static partial class Panel
             {
                 btn.AddThemeStyleboxOverride("normal", Style(color));
                 btn.AddThemeStyleboxOverride("pressed", Style(tile ? "81432177" : "675333"));
-                btn.AddThemeStyleboxOverride("hover", Style(tile ? "ffdd85aa" : "927337"));
+                btn.AddThemeStyleboxOverride("hover", Style(tile ? "ffdd8540" : "927337", hover: true));
             }
             // Selection is dispatched on release only after excluding a pan.
             if (tile) btn.ButtonMask = 0;
@@ -512,45 +560,25 @@ public static partial class Panel
             int cell = i;
             var kind = b.Rooms[i];
             int visit = b.Path.IndexOf(i);
-            bool current = !atEnd && i == b.Position;
-            bool past = visit >= 0 && !current;
+            bool current = !start && !atEnd && i == b.Position;
+            bool past = !current && (visit >= 0 || !start && i == Board.Center);
             bool shown = i != Board.Center && Revealed(i);
             bool flight = choices.ContainsKey(i) && !moves.ContainsKey(i) && !start;
             bool active = start ? i == Board.Center && choices.ContainsKey(i) : (choices.ContainsKey(i) && (!flight || map.Flying) || gateAvailable && i == b.GoldExit);
-            string color = active ? "ffdb7330" : "00000000";
-            if (past) color = "58352224";
-            if (current) color = "ffdb7333";
+            string color = active ? "ffdb7326" : "00000000";
             if (rescue && i == Board.Center && i != b.Position) color = "00897665";
             if (active && flight) color = "5d408a88";
             int step = map.Plan.Cells.IndexOf(i);
             if (step >= 0) color = ownInk.ToHtml(false) + (dim ? "16" : "70");
             var btn = Add("", Center(i) - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
             if (!active && !shown && i != b.Position) btn.MouseFilter = Control.MouseFilterEnum.Ignore;
-            if (i == Board.Center && (start || i != b.Position))
+            if (i == Board.Center)
             {
                 btn.MouseFilter = Control.MouseFilterEnum.Stop;
                 btn.TooltipText = start ? "进入起始房" : rescue ? "起点 · 可从未访问的邻格继续" : "起点";
-                btn.Draw += () => DrawCompass(btn, start || rescue);
+                btn.Draw += () => DrawCompass(btn, start || current || rescue);
             }
-            else if (current)
-            {
-                var ring = new Control
-                {
-                    Name = "CurrentRing", Size = btn.Size, PivotOffset = btn.Size / 2,
-                    MouseFilter = Control.MouseFilterEnum.Ignore
-                };
-                btn.AddChild(ring);
-                ring.Draw += () =>
-                {
-                    var c = ring.Size / 2;
-                    float r = c.X * .88f;
-                    ring.DrawArc(c, r, 0, Mathf.Tau, 64, new Color("79271a"), 6, true);
-                    ring.DrawArc(c, r, 0, Mathf.Tau, 64, new Color("ffdc86"), 3, true);
-                };
-                var pulse = ring.CreateTween().SetLoops().SetTrans(Tween.TransitionType.Sine);
-                pulse.TweenProperty(ring, "scale", Vector2.One * 1.06f, .85);
-                pulse.TweenProperty(ring, "scale", Vector2.One, .85);
-            }
+            if (current || past) Stamp(btn, unit, cell, past, current && animateMove);
             if (active && kind != Kind.Gate)
             {
                 Tween? hover = null;
@@ -1016,7 +1044,7 @@ public static partial class Panel
     static void DrawCompass(Button button, bool bright)
     {
         var c = button.Size / 2;
-        float r = c.X * .8f;
+        float r = c.X * .48f;
         var ink = new Color(bright ? "512817" : "583522bb");
         button.DrawArc(c, r * .64f, -.2f, 6.2f, 40, ink, 1.6f, true);
         for (int i = 0; i < 4; i++)

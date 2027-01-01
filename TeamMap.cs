@@ -26,7 +26,7 @@ public static partial class Panel
         if (coord.HasValue) map.Votes.Add((slot, coord.Value));
         map.Locked = ____votingClosed;
         if (map.Locked) map.GateEvent = false;
-        if (NMapScreen.Instance is { IsOpen: true } screen) Draw(screen);
+        if (NMapScreen.Instance is { IsOpen: true } screen && map.View.RefreshVotes?.Invoke() != true) Draw(screen);
     }
 
     [HarmonyPostfix, HarmonyPatch(typeof(MapSelectionSynchronizer), nameof(MapSelectionSynchronizer.OnLocationChanged))]

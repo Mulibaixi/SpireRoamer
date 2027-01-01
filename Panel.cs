@@ -267,7 +267,11 @@ public static partial class Panel
     [HarmonyPrefix, HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.Close))]
     static void Fade(NMapScreen __instance, bool animateOut)
     {
-        if (Mod.State?.Map is RealmMap map) map.View.Cancel();
+        if (Mod.State?.Map is RealmMap map)
+        {
+            map.View.Cancel();
+            if (map.View.Zoom > 0 && map.View.Zoom != MapMode.Zoom) MapMode.Zoom = map.View.Zoom;
+        }
         if (animateOut && __instance.IsOpen && __instance.GetNodeOrNull<Control>(Id) is { } grid)
         {
             var tween = grid.CreateTween().SetParallel();
@@ -354,6 +358,8 @@ public static partial class Panel
     static void Draw(NMapScreen screen, bool animateMove = false)
     {
         var old = screen.GetNodeOrNull<Control>(Id);
+        if (animateMove && old != null && Mod.State?.Map is RealmMap activeMap &&
+            activeMap.View.RefreshTransit?.Invoke() == true) return;
         if (old != null) { screen.RemoveChild(old); old.QueueFree(); }
         if (Mod.State is not { Map: RealmMap map } s) return;
         var b = map.Board;
@@ -481,7 +487,7 @@ public static partial class Panel
         bool start = s.VisitedMapCoords.Count == 0;
         bool atEnd = s.VisitedMapCoords.Contains(map.Camp.coord);
         var moves = b.Choices();
-        bool rescue = map.Plan.AtRescue;
+        bool rescue = false;
         var icons = new Dictionary<MapPointType, Texture2D>();
         Texture2D? questTexture = null;
         Vector2 Center(int i) => new Vector2(left, margin) +
@@ -541,7 +547,8 @@ public static partial class Panel
         // Number actual visits and planned visits separately. A transfer keeps its entrance number.
         int mine = s.GetPlayerSlotIndex(LocalContext.GetMe(s)!);
         var ownInk = Tint(s,mine);
-        bool dim = map.View.Focus >= 0 && map.View.Focus != mine;
+        var tiles = new Button[b.Rooms.Length];
+        var marks = new Dictionary<int, (int Number, int Before, int After, bool Paid, bool Dim, Action Clear)>();
         var badges = new int[b.Rooms.Length];
         void NumberRoute(List<int> cells, int from)
         {
@@ -554,8 +561,8 @@ public static partial class Panel
             }
         }
         NumberRoute(b.Path, Board.Center);
-        NumberRoute(map.Plan.Cells, b.Position);
-        for (int i = 0; i < 121; i++)
+        for (int i = 0; i < 121; i++) BuildTile(i, animateMove);
+        void BuildTile(int i, bool animate)
         {
             int cell = i;
             var kind = b.Rooms[i];
@@ -566,19 +573,17 @@ public static partial class Panel
             bool flight = choices.ContainsKey(i) && !moves.ContainsKey(i) && !start;
             bool active = start ? i == Board.Center && choices.ContainsKey(i) : (choices.ContainsKey(i) && (!flight || map.Flying) || gateAvailable && i == b.GoldExit);
             string color = active ? "ffdb7326" : "00000000";
-            if (rescue && i == Board.Center && i != b.Position) color = "00897665";
             if (active && flight) color = "5d408a88";
-            int step = map.Plan.Cells.IndexOf(i);
-            if (step >= 0) color = ownInk.ToHtml(false) + (dim ? "16" : "70");
-            var btn = Add("", Center(i) - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
+            map.View.Centers[i] = Center(i);
+            var btn = tiles[i] = Add("", map.View.Centers[i] - Vector2.One * ((unit - 4) / 2), Vector2.One * (unit - 4), color, active ? () => { if (cell == b.GoldExit) GateDialog(true); else Select(cell); } : null, true);
             if (!active && !shown && i != b.Position) btn.MouseFilter = Control.MouseFilterEnum.Ignore;
             if (i == Board.Center)
             {
                 btn.MouseFilter = Control.MouseFilterEnum.Stop;
-                btn.TooltipText = start ? "进入起始房" : rescue ? "起点 · 可从未访问的邻格继续" : "起点";
+                btn.TooltipText = start ? "进入起始房" : "起点";
                 btn.Draw += () => DrawCompass(btn, start || current || rescue);
             }
-            if (current || past) Stamp(btn, unit, cell, past, current && animateMove);
+            if (current || past) Stamp(btn, unit, cell, past, current && animate);
             if (active && kind != Kind.Gate)
             {
                 Tween? hover = null;
@@ -699,37 +704,10 @@ public static partial class Panel
                 }
             }
             if (current && !start) btn.TooltipText = shown ? $"当前位置 · {btn.TooltipText}" : "当前位置";
-            if (badges[i] > 0)
-            {
-                var number = Badge(btn, badges[i].ToString(), false);
-                if (step >= 0)
-                {
-                    number.AddThemeColorOverride("font_color", ownInk.Lightened(.78f));
-                    number.AddThemeFontSizeOverride("font_size", (int)(unit * .27f));
-                    if (dim) number.Modulate = new Color(1,1,1,.25f);
-                }
-            }
-            if (b.Hard && step >= 0)
-            {
-                int after = map.Plan.Remaining[step];
-                int before = step == 0 ? b.Left : map.Plan.Remaining[step - 1];
-                bool danger = before > 10 && after <= 10;
-                bool enhanced = after <= 10 && shown && kind is Kind.Battle or Kind.Elite;
-                if (before <= 0 || after < 0 || danger || enhanced)
-                {
-                    string marker = before <= 0 || after < 0 ? "超支" : danger ? "危险" : "强化";
-                    var tag = Badge(btn, marker, false);
-                    tag.Position = new(0, btn.Size.Y * .68f);
-                    tag.AddThemeFontSizeOverride("font_size", (int)(unit * .23f));
-                    tag.AddThemeColorOverride("font_color", new Color("ff957c"));
-                    btn.TooltipText += danger ? " · 危险阶段开始" : "";
-                    if (enhanced) btn.TooltipText += " · 预计强化";
-                }
-            }
+            if (badges[i] > 0) Badge(btn, badges[i].ToString(), false);
             if (b.Hard && shown && kind == Kind.Chest)
                 btn.TooltipText += " · 进入宝箱需要 2 步";
-            else if (map.Plan.Paid.Contains(i)) Badge(btn, "金", true);
-            else if (active && i == b.GoldExit) Badge(btn, "传", true);
+            else if (active && i == b.GoldExit) Badge(btn, "传", true).Name = "GateCost";
             else if (active && choices[i] == 2) Badge(btn, "-2", true);
             if (shown && b.Hidden.Contains(i))
             {
@@ -738,6 +716,86 @@ public static partial class Panel
             }
             if (b.Hard && shown && beads && b.InSight(i) && kind is Kind.Battle or Kind.Elite)
                 Scout(btn, map, i);
+        }
+        // Only replace markers whose route number, cost or emphasis changed.
+        static StyleBoxFlat Fill(Button btn) => (StyleBoxFlat)btn.GetThemeStylebox(btn.Disabled ? "disabled" : "normal");
+        var home = tiles[Board.Center];
+        var homeColor = Fill(home).BgColor;
+        var homeTip = home.TooltipText;
+        void UpdateTiles()
+        {
+            rescue = map.Plan.AtRescue;
+            if (!start && b.Position != Board.Center)
+            {
+                Fill(home).BgColor = rescue ? new Color("00897665") : homeColor;
+                home.TooltipText = rescue ? "起点 · 可从未访问的邻格继续" : homeTip;
+                home.QueueRedraw();
+            }
+            bool dim = map.View.Focus >= 0 && map.View.Focus != mine;
+            var plan = map.Plan;
+            NumberRoute(plan.Cells, b.Position);
+            foreach (int i in marks.Keys.Except(plan.Cells).ToArray())
+            {
+                marks[i].Clear();
+                marks.Remove(i);
+            }
+            for (int step = 0; step < plan.Cells.Count; step++)
+            {
+                int i = plan.Cells[step];
+                int before = step == 0 ? b.Left : plan.Remaining[step - 1];
+                int after = plan.Remaining[step];
+                bool paid = plan.Paid.Contains(i);
+                if (marks.TryGetValue(i, out var old))
+                {
+                    if (old.Number == badges[i] && old.Before == before && old.After == after &&
+                        old.Paid == paid && old.Dim == dim) continue;
+                    old.Clear();
+                }
+                var btn = tiles[i];
+                var fill = Fill(btn);
+                var original = fill.BgColor;
+                string tip = btn.TooltipText;
+                fill.BgColor = new Color(ownInk, dim ? 22 / 255f : 112 / 255f);
+                var number = Badge(btn, badges[i].ToString(), false);
+                number.AddThemeColorOverride("font_color", ownInk.Lightened(.78f));
+                number.AddThemeFontSizeOverride("font_size", (int)(unit * .27f));
+                if (dim) number.Modulate = new Color(1,1,1,.25f);
+                Label? tag = null;
+                Label? fare = null;
+                Label? gate = null;
+                if (paid)
+                {
+                    gate = btn.GetNodeOrNull<Label>("GateCost");
+                    gate?.Hide();
+                    fare = Badge(btn, "金", true);
+                }
+                if (b.Hard)
+                {
+                    bool shown = Revealed(i);
+                    var kind = b.Rooms[i];
+                    bool danger = before > 10 && after <= 10;
+                    bool enhanced = after <= 10 && shown && kind is Kind.Battle or Kind.Elite;
+                    if (before <= 0 || after < 0 || danger || enhanced)
+                    {
+                        string marker = before <= 0 || after < 0 ? "超支" : danger ? "危险" : "强化";
+                        tag = Badge(btn, marker, false);
+                        tag.Position = new(0, btn.Size.Y * .68f);
+                        tag.AddThemeFontSizeOverride("font_size", (int)(unit * .23f));
+                        tag.AddThemeColorOverride("font_color", new Color("ff957c"));
+                        btn.TooltipText += danger ? " · 危险阶段开始" : "";
+                        if (enhanced) btn.TooltipText += " · 预计强化";
+                    }
+                }
+                marks[i] = (badges[i], before, after, paid, dim, () =>
+                {
+                    fill.BgColor = original;
+                    btn.TooltipText = tip;
+                    number.Free();
+                    tag?.Free();
+                    fare?.Free();
+                    gate?.Show();
+                });
+            }
         }
         // The final rooms sit on a separate slip tucked under the square sheet.
         var exits = new Dictionary<int, Button>();
@@ -880,23 +938,19 @@ public static partial class Panel
             s.CurrentMapCoord == map.BossMapPoint.coord ? Boss : SecondBoss;
         view.Attach(bg, unit, location, atEnd ? exits[location].GetRect().GetCenter() : Center(b.Position));
         AddTools(hud, s, map, screen, Add);
-        var actions = new List<(string text, string color, Action? run)>();
-        string stepLabel = b.Danger ? $"危险阶段 · {b.Left} 步" : warning ? "危险将至 · 11 步" : $"剩余 {b.Left} 步";
-        actions.Add((stepLabel, b.Danger ? "53191a" : warning ? "593719" : "213346", null));
         // Keep planning controls where the native drawing tools normally sit.
-        int planned = map.Plan.Cells.Count;
         float toolWidth = Math.Min(108, (left - 48) / 3.4f);
         float toolY = bg.Size.Y - 89;
         void Trim(int count)
         {
             map.Plan.Reset(count);
             SharePlan(s,map);
-            Draw(screen);
+            view.UpdatePlan();
         }
         var undo = Add("撤回", new(28, toolY), new(toolWidth, 48), "14212bd9",
-            planned > 0 ? () => Trim(planned - 1) : null, border: false);
+            () => Trim(map.Plan.Cells.Count - 1), border: false);
         var clear = Add("清规划", new(32 + toolWidth, toolY), new(toolWidth, 48), "14212bd9",
-            planned > 0 ? () => Trim(0) : null, border: false);
+            () => Trim(0), border: false);
         var layout = Add(regularGrid ? "手绘布局" : "规则布局", new(36 + 2 * toolWidth, toolY),
             new(1.4f * toolWidth, 48), "14212bd9", () =>
             {
@@ -907,62 +961,102 @@ public static partial class Panel
         undo.TooltipText = "撤回最后一步规划";
         clear.TooltipText = "只清空当前路线，保留另一条方案";
         foreach (var tool in new[] { undo, clear })
+        {
             tool.AddThemeColorOverride("font_disabled_color", new Color("859197"));
-        bool comparing = map.Routes.Any(r => r.Cells.Count > 0);
-        if (comparing)
-        {
-            foreach (var route in map.Routes)
-            {
-                string name = route == map.Routes[0] ? "A" : "B";
-                bool selected = route == map.Plan;
-                string title = route.OverBudget ? $"{name} 超出预算" : route.Cells.Count > 0 ? $"{name} 余 {route.Preview.Left} 步" :
-                    selected ? $"{name} 待规划" : $"复制到 {name}";
-                actions.Add((title, selected ? "145650" : "273641", selected ? null : () =>
-                {
-                    map.SelectRoute(route);
-                    SharePlan(s, map);
-                    Draw(screen);
-                }));
-            }
+            tool.AddThemeStyleboxOverride("disabled", tool.GetThemeStylebox("normal"));
         }
-        if (Boots(s) is { } boots && !start && choices.Keys.Any(i => i >= 0 && !moves.ContainsKey(i)))
+        var footer = new List<Button>();
+        Route? footerRoute = null;
+        string Title(Route route, string name) => route.OverBudget ? $"{name} 超出预算" : route.Cells.Count > 0
+            ? $"{name} 余 {route.Preview.Left} 步" : route == map.Plan ? $"{name} 待规划" : $"复制到 {name}";
+        string Tip(Route route, string name) => route.Cells.Count == 0
+            ? route == map.Plan ? "右键画路线" : $"将当前路线存为方案 {name}，可从任意岔路改画。原方案会保留。"
+            : (route == map.Plan ? $"当前方案 {name}" : $"点击切换到方案 {name}") + "\n" + RouteText(s, map, route);
+        void UpdatePlan()
         {
-            var owner = s.Players.Count > 1 ? $"P{s.GetPlayerSlotIndex(boots.Owner) + 1} " : "";
-            actions.Add((map.Flying ? "取消飞行" : $"{owner}飞鞋 × {boots.DisplayAmount}", "5d408a", () => { map.Flying = !map.Flying; Draw(screen); }));
-        }
-        if (gateAvailable) actions.Add(("使用传送阵", "815019", () => GateDialog(true)));
-        float width = Math.Min(comparing ? 174 : 220, (bg.Size.X - 2 * (44 + 3.4f * toolWidth)) / actions.Count);
-        for (int j = 0; j < actions.Count; j++)
-        {
-            var a = actions[j];
-            var button = Add(a.text, new((bg.Size.X - width * actions.Count) / 2 + j * width + 4, bg.Size.Y - 91), new(width - 8, 45), a.color, a.run);
-            if (width < 150) button.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)((width - 22) / 5)));
-            if (j == 0 && (warning || b.Danger))
+            UpdateTiles();
+            bg.QueueRedraw();
+            RefreshSummary(s, map);
+            undo.Disabled = clear.Disabled = map.Plan.Cells.Count == 0;
+            bool comparing = map.Routes.Any(r => r.Cells.Count > 0);
+            if (comparing && footerRoute == map.Plan)
             {
-                button.AddThemeColorOverride("font_disabled_color", new Color(warning ? "ffcf78" : "ff9084"));
-                button.AddThemeFontSizeOverride("font_size", Math.Min(21, (int)((width - 16) / 8)));
+                int index = map.Plan == map.Routes[0] ? 0 : 1;
+                string name = index == 0 ? "A" : "B";
+                footer[index + 1].Text = Title(map.Plan, name);
+                footer[index + 1].TooltipText = Tip(map.Plan, name);
+                return;
             }
-            if (comparing && j is 1 or 2)
+            footerRoute = comparing ? map.Plan : null;
+            foreach (var item in footer)
             {
-                var route = map.Routes[j - 1];
-                string name = j == 1 ? "A" : "B";
-                button.Name = "Route" + name;
-                if (route == map.Plan)
+                hud.RemoveChild(item);
+                item.QueueFree();
+            }
+            footer.Clear();
+            var actions = new List<(string text, string color, Action? run)>();
+            string stepLabel = b.Danger ? $"危险阶段 · {b.Left} 步" : warning ? "危险将至 · 11 步" : $"剩余 {b.Left} 步";
+            actions.Add((stepLabel, b.Danger ? "53191a" : warning ? "593719" : "213346", null));
+            if (comparing)
+            {
+                foreach (var route in map.Routes)
                 {
-                    var selected = (StyleBoxFlat)button.GetThemeStylebox("disabled");
-                    selected.SetBorderWidthAll(2);
-                    selected.BorderColor = new Color("80e3c6");
+                    string name = route == map.Routes[0] ? "A" : "B";
+                    bool selected = route == map.Plan;
+                    actions.Add((Title(route, name), selected ? "145650" : "273641", selected ? null : () =>
+                    {
+                        map.SelectRoute(route);
+                        SharePlan(s, map);
+                        UpdatePlan();
+                    }));
                 }
-                else ((StyleBoxFlat)button.GetThemeStylebox("normal")).BorderColor = new Color("637d90");
-                button.TooltipText = route.Cells.Count == 0
-                    ? route == map.Plan ? "右键画路线" : $"将当前路线存为方案 {name}，可从任意岔路改画。原方案会保留。"
-                    : (route == map.Plan ? $"当前方案 {name}" : $"点击切换到方案 {name}") + "\n" + RouteText(s, map, route);
             }
-            if (a.text.Contains("飞鞋") || a.text == "取消飞行")
-                button.TooltipText = b.Hard ? "沿已走路线免费折返。消耗 1 次飞鞋和目标房间的步数（宝箱 2 步，其余 1 步）。" : "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
+            if (Boots(s) is { } boots && !start && choices.Keys.Any(i => i >= 0 && !moves.ContainsKey(i)))
+            {
+                var owner = s.Players.Count > 1 ? $"P{s.GetPlayerSlotIndex(boots.Owner) + 1} " : "";
+                actions.Add((map.Flying ? "取消飞行" : $"{owner}飞鞋 × {boots.DisplayAmount}", "5d408a", () => { map.Flying = !map.Flying; Draw(screen); }));
+            }
+            if (gateAvailable) actions.Add(("使用传送阵", "815019", () => GateDialog(true)));
+            float width = Math.Min(comparing ? 174 : 220, (bg.Size.X - 2 * (44 + 3.4f * toolWidth)) / actions.Count);
+            for (int j = 0; j < actions.Count; j++)
+            {
+                var a = actions[j];
+                var button = Add(a.text, new((bg.Size.X - width * actions.Count) / 2 + j * width + 4, bg.Size.Y - 91), new(width - 8, 45), a.color, a.run);
+                footer.Add(button);
+                if (width < 150) button.AddThemeFontSizeOverride("font_size", Math.Min(18, (int)((width - 22) / 5)));
+                if (j == 0 && (warning || b.Danger))
+                {
+                    button.AddThemeColorOverride("font_disabled_color", new Color(warning ? "ffcf78" : "ff9084"));
+                    button.AddThemeFontSizeOverride("font_size", Math.Min(21, (int)((width - 16) / 8)));
+                }
+                if (comparing && j is 1 or 2)
+                {
+                    var route = map.Routes[j - 1];
+                    string name = j == 1 ? "A" : "B";
+                    button.Name = "Route" + name;
+                    if (route == map.Plan)
+                    {
+                        var selected = (StyleBoxFlat)button.GetThemeStylebox("disabled");
+                        selected.SetBorderWidthAll(2);
+                        selected.BorderColor = new Color("80e3c6");
+                    }
+                    else ((StyleBoxFlat)button.GetThemeStylebox("normal")).BorderColor = new Color("637d90");
+                    button.TooltipText = Tip(route, name);
+                }
+                if (a.text.Contains("飞鞋") || a.text == "取消飞行")
+                    button.TooltipText = b.Hard ? "沿已走路线免费折返。消耗 1 次飞鞋和目标房间的步数（宝箱 2 步，其余 1 步）。" : "沿已走路线免费折返。进入沿途相邻的新格消耗 1 步和 1 次飞鞋。";
+            }
         }
-        if (s.Players.Count > 1)
+        view.UpdatePlan = UpdatePlan;
+        var voteTargets = new List<Control>();
+        void ClearDots()
         {
+            foreach (var target in voteTargets) target.GetNode<Control>("Voters").Free();
+            voteTargets.Clear();
+        }
+        void UpdateVotes()
+        {
+            ClearDots();
             foreach (var group in map.Votes.GroupBy(v => v.Coord == map.Cell(b.Position).coord && b.GoldExit >= 0
                 ? map.Cell(b.GoldExit).coord : v.Coord))
             {
@@ -971,8 +1065,62 @@ public static partial class Panel
                     c == map.SecondBossMapPoint?.coord ? exits[SecondBoss] :
                     bg.GetChild<Button>(c.row == 0 ? Board.Center : (c.row - 1) * 11 + c.col);
                 Dots(target, s, group.Select(v => v.Slot), unit);
+                voteTargets.Add(target);
             }
         }
+        if (s.Players.Count > 1) UpdateVotes();
+        bool dialog = map.GateEvent;
+        bool danger = b.Danger;
+        view.RefreshVotes = () =>
+        {
+            // A locked vote changes which buttons can be selected.
+            if (map.Locked || dialog || map.GateEvent || !hud.IsInsideTree()) return false;
+            UpdateVotes();
+            RefreshSummary(s, map);
+            return true;
+        };
+        view.RefreshTransit = () =>
+        {
+            // Only a change of phase needs a new boss panel or paper effects.
+            if (start || atEnd || dialog || !hud.IsInsideTree() || b.Danger != danger ||
+                warning != (b.Hard && b.Left == 11) || view.Location == b.Position) return false;
+            var next = Read()!.Choices;
+            if (next.ContainsKey(Camp)) return false;
+
+            foreach (var mark in marks.Values) mark.Clear();
+            marks.Clear();
+            Array.Clear(badges);
+            NumberRoute(b.Path, Board.Center);
+            var changed = new HashSet<int> { view.Location, b.Position };
+            changed.UnionWith(choices.Keys);
+            changed.UnionWith(next.Keys);
+            changed.UnionWith(Board.Near(b.Position));
+            if (beads)
+                foreach (int near in Board.Near(b.Position)) changed.UnionWith(Board.Near(near));
+            choices = next;
+            moves = b.Choices();
+            gateAvailable = b.GoldExit >= 0 && (choices.ContainsKey(b.GoldExit) || choices.ContainsKey(GoldGate));
+            ClearDots();
+            foreach (int i in changed)
+            {
+                if (i < 0 || i >= tiles.Length) continue;
+                var previous = tiles[i];
+                bg.RemoveChild(previous);
+                previous.QueueFree();
+                BuildTile(i, true);
+                bg.MoveChild(tiles[i], i);
+            }
+            if (changed.Contains(Board.Center))
+            {
+                home = tiles[Board.Center];
+                homeColor = Fill(home).BgColor;
+                homeTip = home.TooltipText;
+            }
+            view.Follow(b.Position, Center(b.Position));
+            footerRoute = null;
+            UpdatePlan();
+            return true;
+        };
         var rules = new Label
         {
             Name = "RouteSummary",
@@ -985,7 +1133,7 @@ public static partial class Panel
         rules.AddThemeConstantOverride("outline_size", 6);
         rules.AddThemeColorOverride("font_outline_color", new Color("211609"));
         hud.AddChild(rules);
-        RefreshSummary(s, map);
+        UpdatePlan();
 
         if (b.Hard)
         {

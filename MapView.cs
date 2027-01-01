@@ -19,6 +19,9 @@ sealed class MapView
     internal Gesture Tool, Drag;
     internal MouseButton Button;
     internal bool Allowed;
+    internal readonly Vector2[] Centers = new Vector2[121];
+    internal Action UpdatePlan = null!;
+    internal Func<bool>? RefreshTransit, RefreshVotes;
     internal readonly Dictionary<int, int[]> Plans = [];
     internal readonly HashSet<int> Hidden = [];
     internal readonly List<(int Slot, Control Face)> Faces = [];
@@ -36,8 +39,13 @@ sealed class MapView
         Paper = paper;
         Unit = unit;
         Center = paper.GetParent<Control>().Size / 2;
+        Follow(location, current);
+    }
+
+    internal void Follow(int location, Vector2 current)
+    {
         Apply();
-        if (Location != location && !new Rect2(Vector2.Zero, Center * 2).Grow(-unit * .45f * Zoom)
+        if (Location != location && !new Rect2(Vector2.Zero, Center * 2).Grow(-Unit * .45f * Zoom)
             .HasPoint(Center + Pan + (current - Center) * Zoom))
         {
             Pan = (Center - current) * Zoom;
@@ -58,7 +66,7 @@ sealed class MapView
     {
         zoom = Mathf.Clamp(zoom, .8f, 2);
         Pan = pos - Center - (pos - Center - Pan) * (zoom / Zoom);
-        Zoom = MapMode.Zoom = zoom;
+        Zoom = zoom;
         Apply();
     }
 
@@ -127,9 +135,21 @@ public static partial class Panel
         };
         TeamControls(hud, s, map);
         float y = hud.Size.Y - 142;
-        void Tool(string name, string native, int x, string tip, Action click, bool active = false)
+        var tools = new Dictionary<Gesture, Button>();
+        void UpdateTools()
         {
-            var button = add("", new(x, y), new(85, 43), active ? "95702f" : "14212be8", click, border: active);
+            foreach (var (mode, btn) in tools)
+            {
+                bool active = v.Tool == mode;
+                ((StyleBoxFlat)btn.GetThemeStylebox("normal")).BgColor = new Color(active ? "95702f" : "14212be8");
+                foreach (string state in new[] { "normal", "pressed", "hover" })
+                    ((StyleBoxFlat)btn.GetThemeStylebox(state)).SetBorderWidthAll(active ? 2 : 0);
+            }
+        }
+        void Tool(string name, string native, int x, string tip, Action click, Gesture mode = Gesture.None)
+        {
+            var button = add("", new(x, y), new(85, 43), "14212be8", click, border: false);
+            if (mode != Gesture.None) tools[mode] = button;
             button.Name = name;
             button.Icon = screen.GetNode<TextureRect>(native).Texture;
             button.ExpandIcon = true;
@@ -139,12 +159,13 @@ public static partial class Panel
         void Toggle(Gesture tool)
         {
             v.Tool = v.Tool == tool ? Gesture.None : tool;
-            Draw(screen);
+            UpdateTools();
         }
         Tool("画笔", "%DrawButton/Icon", 28, "右键绘制 · 临时使用 Ctrl + 右键或侧键 1",
-            () => Toggle(Gesture.Pen), v.Tool == Gesture.Pen);
+            () => Toggle(Gesture.Pen), Gesture.Pen);
         Tool("橡皮擦", "%EraseButton/Icon", 117, "右键擦除自己的笔迹 · 临时使用侧键 2",
-            () => Toggle(Gesture.Eraser), v.Tool == Gesture.Eraser);
+            () => Toggle(Gesture.Eraser), Gesture.Eraser);
+        UpdateTools();
         Tool("清笔迹", "%ClearButton/Icon", 206, "仅清空自己的笔迹",
             () => SendNote(s, map, new() { Kind = NoteKind.Clear }));
         var reset = add("复位", new(295, y), new(89, 43), "14212be8", () =>
@@ -193,7 +214,7 @@ public static partial class Panel
         if (v.Focus != focus)
         {
             v.Focus = focus;
-            if (map.Plan.Cells.Count > 0) Draw(screen);
+            if (map.Plan.Cells.Count > 0) v.UpdatePlan();
             else
             {
                 v.Paper.QueueRedraw();
@@ -306,18 +327,26 @@ public static partial class Panel
         else if (v.Drag == Gesture.Plan && free && !map.Pending && s.CurrentMapCoord != map.Camp.coord && s.CurrentMapCoord?.row is not >= 12)
         {
             var local = (pos - v.Paper.Position) / v.Zoom;
-            int cell = Enumerable.Range(0, 121).MinBy(i => v.Paper.GetChild<Button>(i).GetRect().GetCenter().DistanceSquaredTo(local));
-            bool hit = v.Paper.GetChild<Button>(cell).GetRect().GetCenter().DistanceTo(local) < v.Unit * .69f;
+            int cell = 0;
+            float nearest = float.MaxValue;
+            for (int i = 0; i < v.Centers.Length; i++)
+            {
+                float distance = v.Centers[i].DistanceSquaredTo(local);
+                if (distance >= nearest) continue;
+                nearest = distance;
+                cell = i;
+            }
+            bool hit = nearest < Mathf.Pow(v.Unit * .69f, 2);
             if (hit && mouse is InputEventMouseButton { ShiftPressed: true } && map.Plan.IsTransferExit(cell))
             {
                 v.Cancel();
-                if (map.Plan.SwitchFare(cell)) Draw(screen);
+                if (map.Plan.SwitchFare(cell)) v.UpdatePlan();
                 else hud.GetNode<Label>("RouteSummary").Text = "剩余步数不足，请先缩短路线再切换为步数传送";
             }
             else if (hit && map.Plan.Drag(cell, map.Flying ? Boots(s)?.DisplayAmount ?? 0 : 0, mouse.ShiftPressed))
             {
                 SharePlan(s, map);
-                Draw(screen);
+                v.UpdatePlan();
             }
         }
         if (v.Drag != Gesture.Click) v.Last = pos;
